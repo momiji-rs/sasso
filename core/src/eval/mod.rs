@@ -1135,7 +1135,7 @@ pub(crate) struct Evaluator<'a> {
     outside_main: Vec<crate::fxhash::FxHashSet<String>>,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
     /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
-    import_cache: HashMap<(String, Option<String>), CachedImport>,
+    import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
     /// The current file's interned diagnostic id for [`Self::stamp`], or 0
     /// when not yet interned. Every `current_url` assignment resets it.
     current_url_stamp: u32,
@@ -1259,7 +1259,7 @@ pub(crate) struct Evaluator<'a> {
     /// The directory of the file currently being evaluated, used to resolve
     /// relative `@use`/`@forward`/`@import` URLs against the containing file
     /// first (dart-sass resolution order).
-    current_file_dir: Option<String>,
+    current_file_dir: Option<Rc<str>>,
     /// The canonical URL of the file currently being evaluated, passed to the
     /// importer as `CanonicalizeContext::containing_url`.
     ///
@@ -1269,7 +1269,7 @@ pub(crate) struct Evaluator<'a> {
     /// sites: entry init (`Evaluator::new`), `eval_module`, the `@import` enter,
     /// and `enter_origin_file`. (The two are kept separate rather than derived
     /// because `current_file_dir` is also the `@import` cache key.)
-    current_canonical: Option<CanonicalUrl>,
+    current_canonical: Rc<CanonicalUrl>,
     /// The current directory diagnostics are spelled against, resolved at
     /// most once per compile. Only the frame-naming rule in `modules.rs`
     /// reads it, and only to build a display string, but `getcwd` is a real
@@ -1350,9 +1350,6 @@ pub(crate) struct Evaluator<'a> {
     /// not owned: every call pushes the caller's onto the stack, and a user
     /// callable carries its own, ready-made ([`UserCallable::frame_name`]).
     member: Rc<str>,
-    /// `current_url` as the `Rc` a [`DiagFrame`] stores, rebuilt only when the
-    /// url it was made from no longer matches (see [`Self::frame_url`]).
-    frame_url: Rc<str>,
     /// The entry's placeholder url when the host gave it none
     /// ([`EvalOptions::anonymous_entry`]): [`Self::frame_name`] names it `-`.
     anonymous_entry: Option<String>,
@@ -1362,7 +1359,7 @@ pub(crate) struct Evaluator<'a> {
     call_stack: Vec<DiagFrame>,
     /// The file path/URL the statements currently being evaluated came from
     /// (the entrypoint URL, or an imported/used partial's path).
-    current_url: String,
+    current_url: Rc<str>,
     /// The source text of [`Self::current_url`], for rendering snippets that
     /// point into the currently-executing file.
     current_source: Rc<str>,
@@ -1378,7 +1375,7 @@ pub(crate) struct Evaluator<'a> {
     /// identity because one span can carry two different warnings of the same
     /// id: `call(get-function("percentage"))` is `[global-builtin]` twice, once
     /// naming `meta.call` and once `math.percentage`, and dart prints both.
-    deprecations_seen: crate::fxhash::FxHashSet<(&'static str, String, String, usize, usize)>,
+    deprecations_seen: crate::fxhash::FxHashSet<(&'static str, String, Rc<str>, usize, usize)>,
     /// Memo over deprecation PROBES: the material a call site would build a
     /// `Deprecation` from, so a repeat can skip the whole path. Sound only
     /// because the dedup insert at [`Self::emit_deprecation`] precedes the
@@ -1403,9 +1400,9 @@ pub(crate) struct Evaluator<'a> {
     /// slow path, and past [`Self::DEP_MEMO_MAX`] it stops learning.
     call_dep_memo: HashMap<(u32, u32, u32, u64), CallProbe>,
     /// The url [`Self::dep_url_id`] last answered for, and its id (0: none).
-    dep_url: (String, u32),
+    dep_url: (Rc<str>, u32),
     /// Every url a deprecation memo has seen, interned.
-    dep_url_ids: HashMap<String, u32>,
+    dep_url_ids: HashMap<Rc<str>, u32>,
     /// Small interned ids for source files, stamped into [`SrcLines`] so the
     /// serializer's trailing-comment rule can require same-file adjacency and
     /// the source map can name the file. Keyed by the file's CANONICAL URL —
@@ -1896,22 +1893,21 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn new(options: EvalOptions<'a>) -> Self {
         let url = options.url.to_string();
         let entry_canonical = CanonicalUrl::new(options.url);
-        let entry_dir = dirname_of(options.url).unwrap_or_default();
+        let entry_dir = dirname_of(options.url).unwrap_or_else(|| Rc::from(""));
         let source: Rc<str> = Rc::from(options.source);
         let file_texts: HashMap<String, Rc<str>> = [(url.clone(), Rc::clone(&source))].into_iter().collect();
         Evaluator {
             member: Rc::from("root stylesheet"),
-            frame_url: Rc::from(""),
             anonymous_entry: options.anonymous_entry.then(|| url.clone()),
             call_stack: Vec::new(),
-            current_url: url,
+            current_url: Rc::from(url),
             current_source: source,
             deprecations_shown: HashMap::default(),
             deprecations_omitted: 0,
             deprecations_seen: crate::fxhash::FxHashSet::default(),
             dep_memo: HashMap::default(),
             call_dep_memo: HashMap::default(),
-            dep_url: (String::new(), 0),
+            dep_url: (Rc::from(""), 0),
             dep_url_ids: HashMap::default(),
             file_ids: HashMap::default(),
             file_texts,
@@ -1967,7 +1963,7 @@ impl<'a> Evaluator<'a> {
             // The entry file's canonical URL = its display URL; the FsImporter
             // derives the same search base from its dirname (a bare name like
             // `input.scss` -> "" = CWD, matching `entry_dir`).
-            current_canonical: Some(entry_canonical),
+            current_canonical: Rc::new(entry_canonical),
             cwd_cache: std::cell::OnceCell::new(),
             media_hoist: Vec::new(),
             at_root_hoist: std::collections::VecDeque::new(),
@@ -2030,7 +2026,7 @@ impl<'a> Evaluator<'a> {
         let key = self.current_path().to_string();
         let id = *self.file_ids.entry(key).or_insert(next);
         if id == next && self.diag_enabled() {
-            let url = self.frame_url();
+            let url = Rc::clone(&self.current_url);
             self.file_diag.push((url, Rc::clone(&self.current_source)));
         }
         self.current_url_stamp = id;
@@ -2160,7 +2156,7 @@ impl<'a> Evaluator<'a> {
     fn frames_for(&self, pos: Pos) -> Vec<DiagFrame> {
         let mut frames = Vec::with_capacity(self.call_stack.len() + 1);
         frames.push(DiagFrame {
-            url: Rc::from(self.current_url.as_str()),
+            url: Rc::clone(&self.current_url),
             pos,
             member: self.member.clone(),
             length: 0,
@@ -3033,7 +3029,7 @@ impl<'a> Evaluator<'a> {
         }
         let (decl_url, decl_source) = match decl.origin {
             Some(o) => (o.diag_url.clone(), Rc::clone(&o.source)),
-            None => (frames[0].url.to_string(), Rc::clone(&frames[0].source)),
+            None => (Rc::clone(&frames[0].url), Rc::clone(&frames[0].source)),
         };
         let decl_span = crate::diag::Span {
             line: decl.pos.line,
@@ -3096,7 +3092,7 @@ impl<'a> Evaluator<'a> {
         }
         let (decl_url, decl_source) = match decl.origin {
             Some(o) => (o.diag_url.clone(), Rc::clone(&o.source)),
-            None => (frame.url.to_string(), Rc::clone(&frame.source)),
+            None => (Rc::clone(&frame.url), Rc::clone(&frame.source)),
         };
         let decl_span = crate::diag::Span {
             line: decl.pos.line,
@@ -3208,9 +3204,9 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Every user call pushes one of these, so it allocates nothing: the url
-    /// is the shared [`Self::frame_url`], the member an `Rc` the caller made.
+    /// is the shared [`Self::current_url`], the member an `Rc` the caller made.
     fn push_frame(&mut self, call_pos: Pos, call_len: usize, new_member: Rc<str>, content: bool) -> Rc<str> {
-        let url = self.frame_url();
+        let url = Rc::clone(&self.current_url);
         self.call_stack.push(DiagFrame {
             url,
             pos: call_pos,
@@ -3222,17 +3218,6 @@ impl<'a> Evaluator<'a> {
         std::mem::replace(&mut self.member, new_member)
     }
 
-    /// `current_url` as an `Rc<str>`, shared by every frame pushed while it
-    /// stays the same. Checked against the url's text each time, so it is
-    /// right however `current_url` was last assigned (the same reasoning as
-    /// [`Self::dep_url_id`]).
-    fn frame_url(&mut self) -> Rc<str> {
-        if *self.frame_url != *self.current_url {
-            self.frame_url = Rc::from(self.current_url.as_str());
-        }
-        Rc::clone(&self.frame_url)
-    }
-
     /// Leave a user callable: pop its diagnostic frame and restore `member`.
     fn leave_call(&mut self, saved_member: Rc<str>) {
         self.call_stack.pop();
@@ -3242,7 +3227,7 @@ impl<'a> Evaluator<'a> {
     /// The canonical URL of the stylesheet being evaluated (the resolved path
     /// for a filesystem file), for [`crate::WarnEvent::path`]; `""` if unknown.
     fn current_path(&self) -> &str {
-        self.current_canonical.as_ref().map(|c| c.as_str()).unwrap_or("")
+        self.current_canonical.as_str()
     }
 
     /// Deliver a diagnostic to the embedder's handler (dart-sass `logger`), or —
@@ -3341,7 +3326,7 @@ impl<'a> Evaluator<'a> {
         // @error's own frame is dropped). At the root, the @error span is used.
         let frames: Vec<DiagFrame> = if self.call_stack.is_empty() {
             vec![DiagFrame {
-                url: Rc::from(self.current_url.as_str()),
+                url: Rc::clone(&self.current_url),
                 pos,
                 member: self.member.clone(),
                 length,
@@ -4255,7 +4240,7 @@ impl<'a> Evaluator<'a> {
                                 Some(imp) => {
                                     let ctx = CanonicalizeContext {
                                         from_import: true,
-                                        containing_url: self.current_canonical.as_ref(),
+                                        containing_url: Some(&self.current_canonical),
                                     };
                                     match imp.canonicalize(path, &ctx) {
                                         Err(e) => return Err(Error::unpositioned(e.message)),
@@ -4304,7 +4289,8 @@ impl<'a> Evaluator<'a> {
                                             let diag = self.module_diag_url(path, &resolved_key);
                                             let saved_member =
                                                 self.enter_call(*pos, *length, Rc::from("@import"));
-                                            let saved_url = std::mem::replace(&mut self.current_url, diag);
+                                            let saved_url =
+                                                std::mem::replace(&mut self.current_url, Rc::from(diag));
                                             let saved_source = std::mem::replace(
                                                 &mut self.current_source,
                                                 Rc::from(src.as_str()),
@@ -4345,7 +4331,7 @@ impl<'a> Evaluator<'a> {
                             let import_diag = if resolved_key.is_empty() {
                                 self.current_url.clone()
                             } else {
-                                self.module_diag_url(path, resolved_key)
+                                Rc::from(self.module_diag_url(path, resolved_key))
                             };
                             if self.options.source_map && !resolved_key.is_empty() {
                                 self.file_texts
@@ -4379,8 +4365,10 @@ impl<'a> Evaluator<'a> {
                             let saved_canonical = if resolved_key.is_empty() {
                                 self.current_canonical.clone()
                             } else {
-                                self.current_canonical
-                                    .replace(CanonicalUrl::new(resolved_key.clone()))
+                                std::mem::replace(
+                                    &mut self.current_canonical,
+                                    Rc::new(CanonicalUrl::new(resolved_key.clone())),
+                                )
                             };
                             // A plain-CSS file imports as plain CSS: nesting
                             // preserved, no Sass evaluation (same as `@use`).
@@ -5997,11 +5985,11 @@ fn stmt_uses_content(stmt: &Stmt) -> bool {
 /// already-resolved selector (no interpolation left).
 /// The parent directory of a resolved file key, for relative URL resolution
 /// (`None` when the key has no directory component or is not a path).
-fn dirname_of(key: &str) -> Option<String> {
+fn dirname_of(key: &str) -> Option<Rc<str>> {
     let p = std::path::Path::new(key);
     p.parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| d.to_string_lossy().into_owned())
+        .map(|d| Rc::from(d.to_string_lossy().as_ref()))
 }
 
 /// An `@at-root` batch awaiting its graft point (paired with a hoist marker).
@@ -10502,7 +10490,7 @@ fn serialize_if_value(v: &Value) -> Result<String, Error> {
 /// holding a `Value` graph, so this struct's size does not depend on the size of
 /// the sheet that produced it.
 struct DepProbe {
-    url: String,
+    url: Rc<str>,
     name: String,
     module: Option<String>,
     pos_args: Vec<Value>,

@@ -3,7 +3,7 @@ use super::*;
 /// The evaluator file-context fields swapped by [`Evaluator::enter_origin_file`]
 /// and restored by [`Evaluator::leave_module_file`]:
 /// `(current_url, current_source, current_file_dir, current_canonical)`.
-pub(super) type SavedModuleFile = (String, Rc<str>, Option<String>, Option<CanonicalUrl>);
+pub(super) type SavedModuleFile = (Rc<str>, Rc<str>, Option<Rc<str>>, Rc<CanonicalUrl>);
 
 impl<'a> Evaluator<'a> {
     /// Register an `@extend` directive: validate the (interpolation-resolved)
@@ -1209,7 +1209,7 @@ impl<'a> Evaluator<'a> {
             Some(imp) => {
                 let ctx = CanonicalizeContext {
                     from_import: false,
-                    containing_url: self.current_canonical.as_ref(),
+                    containing_url: Some(&self.current_canonical),
                 };
                 match imp.canonicalize(url, &ctx) {
                     Err(e) => return Err(Error::at(e.message, pos)),
@@ -1438,7 +1438,7 @@ impl<'a> Evaluator<'a> {
                 // eagerly under its url/source (the caller's `@use`/`@forward`
                 // frame is already on the stack), like dart's
                 // `_mod.scss 3:19  @use` + loader chain.
-                let saved_url = std::mem::replace(&mut self.current_url, diag_url.clone());
+                let saved_url = std::mem::replace(&mut self.current_url, Rc::from(diag_url.as_str()));
                 let saved_source = std::mem::replace(&mut self.current_source, Rc::clone(&text));
                 let e = self.finalize_error(e);
                 self.current_url = saved_url;
@@ -1560,8 +1560,8 @@ impl<'a> Evaluator<'a> {
         let saved_dir = std::mem::replace(&mut self.current_file_dir, module_dir);
         // Track the module's canonical URL in lockstep with its directory, so a
         // relative `@use`/`@import` inside the module resolves against IT.
-        let saved_canonical = self.current_canonical.replace(CanonicalUrl::new(key));
-        let saved_url = std::mem::replace(&mut self.current_url, diag_url.to_string());
+        let saved_canonical = std::mem::replace(&mut self.current_canonical, Rc::new(CanonicalUrl::new(key)));
+        let saved_url = std::mem::replace(&mut self.current_url, Rc::from(diag_url));
         self.current_url_stamp = 0;
         let saved_source = std::mem::replace(&mut self.current_source, module_source);
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![new_scope()]);
@@ -2085,19 +2085,17 @@ impl<'a> Evaluator<'a> {
         origin: Option<&crate::value::MixinOrigin>,
     ) -> Option<SavedModuleFile> {
         let o = origin?;
-        if o.diag_url == self.current_url && o.canonical == self.current_path() {
+        if o.diag_url == self.current_url && o.canonical == self.current_canonical {
             return None;
         }
         // The source comes from the origin ITSELF (see `MixinOrigin::source`):
         // a display url is a name two files can share, never an identity.
-        let dir = (!o.file_dir.is_empty()).then(|| o.file_dir.clone());
         self.current_url_stamp = 0;
         Some((
             std::mem::replace(&mut self.current_url, o.diag_url.clone()),
             std::mem::replace(&mut self.current_source, Rc::clone(&o.source)),
-            std::mem::replace(&mut self.current_file_dir, dir),
-            self.current_canonical
-                .replace(CanonicalUrl::new(o.canonical.clone())),
+            std::mem::replace(&mut self.current_file_dir, o.file_dir.clone()),
+            std::mem::replace(&mut self.current_canonical, Rc::clone(&o.canonical)),
         ))
     }
 
@@ -2113,12 +2111,12 @@ impl<'a> Evaluator<'a> {
         crate::value::MixinOrigin {
             source: Rc::clone(&self.current_source),
             diag_url: self.current_url.clone(),
-            file_dir: self.current_file_dir.clone().unwrap_or_default(),
-            canonical: self
-                .current_canonical
+            file_dir: self
+                .current_file_dir
                 .as_ref()
-                .map(|c| c.as_str().to_string())
-                .unwrap_or_default(),
+                .filter(|dir| !dir.is_empty())
+                .cloned(),
+            canonical: Rc::clone(&self.current_canonical),
         }
     }
 

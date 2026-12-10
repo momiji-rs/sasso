@@ -244,17 +244,17 @@ pub(crate) struct SassMixin {
 /// The file a callable was written in, captured with it. Its body runs against
 /// this file: diagnostics name it, output maps to it, and a relative
 /// `meta.load-css` inside it resolves against its directory — wherever the
-/// callable is later called from. Held as plain strings (plus the text itself)
-/// to keep `value` free of `eval`/`ast` types.
+/// callable is later called from. The file identifiers and source text are shared
+/// so each cross-file call can switch context without copying paths.
 #[derive(Clone)]
 pub(crate) struct MixinOrigin {
     /// The diagnostic display URL of the defining file (e.g. `src/_mod.scss`).
-    pub diag_url: String,
+    pub diag_url: Rc<str>,
     /// The defining file's directory (the legacy `@import` resolution base);
-    /// empty when there is none.
-    pub file_dir: String,
+    /// absent when the defining file has no directory.
+    pub file_dir: Option<Rc<str>>,
     /// The defining file's canonical URL (the importer resolution base).
-    pub canonical: String,
+    pub canonical: Rc<crate::CanonicalUrl>,
     /// The defining file's text, for snippets. Carried here rather than looked
     /// up by `diag_url`: display names are not unique across custom importers
     /// (two canonical URLs may share a last segment), the canonical URL is.

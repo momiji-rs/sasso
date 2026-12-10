@@ -13,6 +13,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Cross-file function and mixin calls reuse their defining file's paths for
+  diagnostics, source maps and relative imports. This saves around 27 MiB of
+  peak memory when compiling USWDS on Linux/x86-64.
 - Stylesheets with many modules that emit no rules use less memory during
   `@extend`. The compiler reuses the work of matching an identical sequence
   of registrations and computes module merge order only for foreign extensions.
