@@ -13,6 +13,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Modules that re-export large sets of Sass variables, functions and mixins via
+  `@forward` use less memory. The compiler reuses each member's defining
+  module and shares the variable read/write table when those bindings coincide.
 - Large map literals with string keys compile faster. The evaluator indexes
   the key text while building the map, preserving insertion order and Sass's
   duplicate-key diagnostics. On Linux/x86-64, compiling Font Awesome fell

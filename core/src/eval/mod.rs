@@ -1473,10 +1473,9 @@ struct Module {
     /// in (the variable entry also carries the ORIGINAL name): reads, writes
     /// and calls route there so the defining module's environment is live.
     var_origins: HashMap<String, (Rc<Module>, String)>,
-    /// Like `var_origins`, but kept even when the module's own same-named
-    /// variable SHADOWS the forwarded one: dart reads the own variable but a
-    /// namespaced *assignment* still writes through to the forwarded module.
-    var_write_origins: HashMap<String, (Rc<Module>, String)>,
+    /// Write-through targets, including forwarded variables shadowed by a
+    /// local binding. `None` uses `var_origins` for both reads and writes.
+    var_write_origins: Option<HashMap<String, (Rc<Module>, String)>>,
     fn_origins: HashMap<String, Rc<Module>>,
     mixin_origins: HashMap<String, Rc<Module>>,
     /// The identity of the original explicit configuration this module was
@@ -1592,7 +1591,10 @@ impl Module {
     /// The write-through target of a forwarded variable (kept even when
     /// shadowed by the module's own same-named variable).
     fn var_write_origin(&self, name: &str) -> Option<(Rc<Module>, String)> {
-        if let Some((m, o)) = self.var_write_origins.get(name) {
+        let Some(origins) = &self.var_write_origins else {
+            return self.var_origin(name);
+        };
+        if let Some((m, o)) = origins.get(name) {
             return Some((Rc::clone(m), o.clone()));
         }
         let norm = normalize_var_name(name);
@@ -1600,12 +1602,9 @@ impl Module {
             if norm == name {
                 return None;
             }
-            return self
-                .var_write_origins
-                .get(norm.as_ref())
-                .map(|(m, o)| (Rc::clone(m), o.clone()));
+            return origins.get(norm.as_ref()).map(|(m, o)| (Rc::clone(m), o.clone()));
         }
-        self.var_write_origins
+        origins
             .iter()
             .find(|(k, _)| normalize_var_name(k) == norm)
             .map(|(_, (m, o))| (Rc::clone(m), o.clone()))
@@ -1743,12 +1742,6 @@ struct Forwarded {
     mixin_origins: HashMap<String, Rc<Module>>,
     /// Built-in `sass:*` modules re-exported via `@forward "sass:x"`.
     builtins: Vec<ForwardedBuiltin>,
-    /// For each re-exported member name, the source module it came from (by
-    /// pointer). Re-forwarding the SAME module is idempotent (no conflict);
-    /// forwarding a same-named member from a DIFFERENT module is a conflict.
-    var_src: HashMap<String, *const Module>,
-    fn_src: HashMap<String, *const Module>,
-    mixin_src: HashMap<String, *const Module>,
 }
 
 /// A built-in module re-exported via `@forward "sass:x" [as p-*] [show|hide ...]`,
@@ -4549,8 +4542,11 @@ impl<'a> Evaluator<'a> {
                                         // intervening assignment, while a
                                         // forward from a DIFFERENT module
                                         // overrides it (sass/dart-sass#888).
-                                        let src_ptr =
-                                            imported_fwd.var_src.get(&k).map(|p| *p as usize).unwrap_or(0);
+                                        let src_ptr = imported_fwd
+                                            .var_origins
+                                            .get(&k)
+                                            .map(|(module, _)| Rc::as_ptr(module) as usize)
+                                            .unwrap_or(0);
                                         match self.forwarded_globals.get(&k) {
                                             Some(prev) if *prev == src_ptr => {
                                                 g.entry(k).or_insert(val);

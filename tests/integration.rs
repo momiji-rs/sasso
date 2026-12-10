@@ -3922,6 +3922,40 @@ fn a_removed_sass_color_member_is_reached_by_every_dispatch_path() {
 }
 
 #[test]
+fn forwarded_members_share_their_defining_module_across_diamond_paths() {
+    // Captured with dart-sass 1.104.1 on 2026-12-10. A diamond re-exports
+    // the same variable, function, and mixin through both paths. A module
+    // that shadows the variable locally still forwards assignments upstream.
+    let importer = MemImporter(HashMap::from([
+        (
+            "origin".into(),
+            "$accent-color: 1;\n\
+             @function read() { @return $accent-color; }\n\
+             @mixin show { from-mixin: $accent-color; }"
+                .into(),
+        ),
+        ("left".into(), r#"@forward "origin";"#.into()),
+        ("right".into(), r#"@forward "origin";"#.into()),
+        (
+            "bundle".into(),
+            r#"@forward "left" as theme-*; @forward "right" as theme-*;"#.into(),
+        ),
+        ("shadow".into(), r#"@forward "origin"; $accent-color: 77;"#.into()),
+    ]));
+    let source = r#"@use "bundle"; @use "shadow"; @use "origin";
+bundle.$theme-accent_color: 2;
+.pure { public: bundle.$theme-accent-color; defined: origin.read(); @include bundle.theme-show; }
+shadow.$accent-color: 3;
+.shadow { local: shadow.$accent-color; defined: origin.$accent-color; forwarded: bundle.theme-read(); }"#;
+    let result = compile(source, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(
+        result,
+        ".pure {\n  public: 2;\n  defined: 2;\n  from-mixin: 2;\n}\n\n\
+         .shadow {\n  local: 77;\n  defined: 3;\n  forwarded: 3;\n}"
+    );
+}
+
+#[test]
 fn a_forwarded_removed_sass_color_member_keeps_its_own_name() {
     // A `@forward` re-exports the removed members like any other, and a prefix
     // renames the way one is CALLED without renaming what the message is
