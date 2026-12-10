@@ -136,3 +136,32 @@ done
 重現 PGO 的順序是以指定 target 建 release 控制組，再以 `-Cprofile-generate=<絕對目錄>` 建訓練版。對七個訓練 workload 各執行 `--loop 8`（compressed large 為 4）。用同 LLVM 主版本的 `llvm-profdata merge` 合併資料，再用 `-Cprofile-use=<絕對路徑>` 及另一個 target-dir 重建。每次只改一個因素，最後用原本留出的框架重跑兩臂。若採用 map 最佳化，應從有該變更的 commit 重訓。
 
 就開發次序而言，先把大 map case 加進 CodSpeed 並落地建構修正；發行流程可平行驗證 PGO。對低記憶體使用情境，以單入口 USWDS 峰值和多入口每批時間做雙指標，優先追查擴展的 184 MiB，以及 Bulma 求值的 199 MiB。這兩個指標能區分真正減少暫存資料的改動，以及單純把工作轉移到系統配置器的改動。
+
+## 大型 map 修正與 PGO 合併量測
+
+2026-12-10，`e46b338` 將大型 map literal 修正、離線測試和 CodSpeed case 納入分支。flagship 重新比較三個 release CLI，並用修正後的程式碼重新訓練 PGO。訓練仍採前述七個 workload 與相同權重。四個真實框架及新 map gate 均未參與訓練。三個版本輪替六種執行次序，每臂六個樣本，下表為暖編譯中位數。
+
+| 輸入 | 0.22.2 ms | map 修正 ms | map 修正 + PGO ms |
+|---|---:|---:|---:|
+| 新的 2,048 鍵 map gate | 10.126 | 0.655 | 0.498 |
+| Font Awesome | 13.204 | 4.329 | 3.438 |
+| Bootstrap | 43.200 | 42.956 | 36.248 |
+| Bulma | 120.721 | 123.316 | 106.382 |
+| USWDS | 225.999 | 223.887 | 208.516 |
+| `large` | 6.215 | 6.204 | 4.790 |
+| `module_calls` | 1.568 | 1.535 | 1.321 |
+
+Font Awesome 單靠 map 修正少做 76.1% 指令（281.52M → 67.22M），重訓 PGO 後降到 56.81M。以修正版為起點，PGO 在四個框架另省 6.9–20.6% 暖編譯時間。Linux CLI 因 PGO 由 3,365,344 增至 3,964,032 bytes（+17.8%）。目前 PGO 仍為獨立的發行實驗。
+
+Bulma 第一輪 map 修正版慢 2.2%，指令則少 0.6%。為檢查這項差異，用同一原始碼目錄、同一個 target triple 與相同 release 設定重建原版和修正版，再做六輪交錯量測。Bulma 為 **120.460 → 120.308 ms**，Font Awesome 為 **13.045 → 4.283 ms**。另試把建構 map 的程式獨立成函式，Bulma 得到 120.938 ms。Bulma 的時間差異沒有穩定方向，分支保留直接在求值分支內處理的版本。
+
+記憶體另以各六個獨立程序量峰值 RSS。原版 → map 修正版，2,048 鍵 gate 為 9.31 → 9.31 MiB、Font Awesome 21.63 → 21.67 MiB、Bulma 227.88 → 216.07 MiB、USWDS 460.97 → 458.90 MiB。Font Awesome 的加速幾乎沒有改變程序峰值。USWDS 仍有接近 460 MiB 的記憶體熱點。
+
+32 個鍵的門檻也單獨驗證過。M2 Max 上，控制組與索引組均使用預配置的向量、單次查重，在同一個 release binary 切換是否啟用索引。32 個互異字串鍵時，12 組交錯測試各執行 15,000 次編譯，15.85 → 13.83 µs，12 組都較快。8 個鍵的另一組 sweep 未量到穩定收益。
+
+### 相容性與涵蓋範圍
+
+- 修正版與 stock 在 **28,516 次 sass-spec 編譯**的原始 stdout、stderr 及退出狀態逐一相同。另自乾淨的 `e46b338` 重建後重跑，以及用重訓 PGO 版本分別跑同一套比對，兩者仍為零差異。兩種 style 各 14,258 案，包含預期失敗的案例。expanded、compressed 的既有通過數分別維持 14,114、14,052。
+- 對 pinned dart-sass 1.104.1 另跑 502 個 live parity 測試，全數通過。新增離線測試覆蓋字串引號與插值、單位換算、巢狀 map key、插入順序與錯誤優先順序。新 gate 在 expanded / compressed 均與 dart-sass 逐位元相同。[離線 regression](../tests/integration.rs) · [gate 產生器](scripts/gen_gate_corpora.py)
+- 表中七個 workload 另比較三版本在兩種 style、無 map 與內嵌 map 並帶來源內容時的 stdout、stderr 及成功狀態，全部相同。
+- 本機 release benchmark 可執行新增的 `large_map_literal_with_url_silent`。另用 debug 跑 benchmark 時，舊版的 selector preflight 已會卡住，變更版在該處收到 SIGSEGV。上表一律量 release。遠端 PR 的 CodSpeed gate 仍需在發布分支後執行。
