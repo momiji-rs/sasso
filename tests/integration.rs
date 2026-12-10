@@ -4053,6 +4053,21 @@ fn repeated_forward_refreshes_the_imported_snapshot() {
     assert_eq!(result, ".a {\n  v: 2;\n}");
 }
 
+/// Both forwards export the same name from the same module, under different
+/// original names. Measured with dart-sass 1.104.1 on 2026-12-10.
+#[test]
+fn repeated_forward_updates_the_original_variable_name() {
+    let importer = MemImporter(HashMap::from([
+        ("origin".into(), "$x: red; $p-x: green;".into()),
+        ("wide".into(), "@forward 'origin' as p-* show $p-x;".into()),
+        ("plain".into(), "@forward 'origin' show $p-x;".into()),
+        ("bundle".into(), "@forward 'wide'; @forward 'plain';".into()),
+    ]));
+    let source = "@use 'bundle'; @use 'origin'; .a {v: bundle.$p-x;} bundle.$p-x: blue; .b {x: origin.$x; p: origin.$p-x;}";
+    let result = compile(source, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(result, ".a {\n  v: green;\n}\n\n.b {\n  x: red;\n  p: blue;\n}");
+}
+
 #[test]
 fn first_conflicting_variable_after_a_forward() {
     // Captured with dart-sass 1.104.1 on 2026-12-10. Moving the staging
