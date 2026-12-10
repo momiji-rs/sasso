@@ -13,6 +13,8 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- The expression parser finishes an operand immediately when it reaches a
+  delimiter. Map literals and call arguments skip repeated precedence checks.
 - Short calls to namespaced Sass builtins use stack storage for up to three
   positional arguments and one trailing keyword. The three-positional form
   of legacy `if()` also evaluates its chosen branch without a temporary list.
