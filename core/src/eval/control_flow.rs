@@ -1171,6 +1171,18 @@ impl<'a> Evaluator<'a> {
     /// The lazy `if($condition, $if-true, $if-false)` function: evaluates
     /// the condition, then only the selected branch.
     pub(super) fn eval_if_function(&mut self, args: &[CallArg], pos: Pos) -> Result<Value, Error> {
+        // Three ordinary positional arguments are already in binding order.
+        // Evaluate the condition and only its selected expression in place.
+        if let [condition, if_true, if_false] = args {
+            if args.iter().all(|arg| !arg.splat && arg.name.is_none()) {
+                let branch = if self.eval_expr(&condition.value)?.is_truthy() {
+                    if_true
+                } else {
+                    if_false
+                };
+                return Ok(self.eval_expr(&branch.value)?.without_slash());
+            }
+        }
         // An argument is lazy (an unevaluated branch expression) unless it
         // came from a `...` splat: dart's macro-argument handling evaluates
         // the splat eagerly and reconstitutes its elements (and an argument

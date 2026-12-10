@@ -2219,6 +2219,28 @@ fn if_function_is_lazy() {
     );
 }
 
+/// Captured with dart-sass 1.104.1 on 2026-12-10. Builtins evaluate
+/// arguments left to right, and the legacy if() evaluates one branch.
+#[test]
+fn builtin_argument_order_across_call_shapes() {
+    let source = r#"@use "sass:list";
+@use "sass:math";
+$seen: ();
+@function mark($value) {
+  $seen: list.append($seen, $value, comma) !global;
+  @return $value;
+}
+.probe {
+  short: math.max(mark(1), math.min(mark(5), mark(3)), mark(2));
+  wide: math.max(4, 3, 2, 1);
+  named: math.div(mark(8), $number2: mark(4));
+  spread: math.max((mark(7), mark(9))...);
+  lazy: if(true, mark(6), mark(0));
+  order: $seen;
+}"#;
+    assert_eq!(css(source), ".probe {\n  short: 3;\n  wide: 4;\n  named: 2;\n  spread: 9;\n  lazy: 6;\n  order: 1, 5, 3, 2, 8, 4, 7, 9, 6;\n}\n");
+}
+
 #[test]
 fn at_if_else_chain() {
     // Inside a rule the matched branch's declarations join the block.

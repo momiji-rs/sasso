@@ -171,28 +171,73 @@ impl<'a> Evaluator<'a> {
             Cow::Borrowed(member)
         };
         let member = canonical.as_ref();
-        let (mut pos_args, mut named, _) = self.eval_call_args(args)?;
+        self.eval_builtin_module_call(module, member, args, pos, length)
+    }
+
+    /// Builtins borrow their evaluated arguments. USWDS and Bulma mostly
+    /// pass at most three positional values, sometimes with a final keyword.
+    /// Keep their storage in this frame, separate from recursive user calls.
+    #[inline(never)]
+    fn eval_builtin_module_call(
+        &mut self,
+        module: &str,
+        member: &str,
+        args: &[CallArg],
+        pos: Pos,
+        length: usize,
+    ) -> Result<Value, Error> {
+        let mut inline = [Value::Null, Value::Null, Value::Null];
+        let (positional, trailing) = match args.split_last() {
+            Some((
+                CallArg {
+                    name: Some(name),
+                    value,
+                    splat: false,
+                    ..
+                },
+                rest,
+            )) => (rest, Some((name, value))),
+            _ => (args, None),
+        };
+        let single_named;
+        let mut evaluated;
+        let (pos_args, named): (&[Value], &[(String, Value)]) =
+            if positional.len() <= inline.len() && positional.iter().all(|a| !a.splat && a.name.is_none()) {
+                let values = &mut inline[..positional.len()];
+                for (out, arg) in values.iter_mut().zip(positional) {
+                    *out = self.eval_expr(&arg.value)?.without_slash();
+                }
+                if let Some((name, value)) = trailing {
+                    single_named = (name.clone(), self.eval_expr(value)?.without_slash());
+                    (values, std::slice::from_ref(&single_named))
+                } else {
+                    (values, &[])
+                }
+            } else {
+                evaluated = self.eval_call_args(args)?;
+                for v in &mut evaluated.0 {
+                    *v = std::mem::replace(v, Value::Null).without_slash();
+                }
+                for (_, v) in &mut evaluated.1 {
+                    *v = std::mem::replace(v, Value::Null).without_slash();
+                }
+                (&evaluated.0, &evaluated.1)
+            };
         // Reported AFTER the arguments, so a deprecated call inside one warns
         // first, as dart's does — and against the module's REAL name, which is
         // not the namespace it was bound to (`@use "sass:meta" as m`).
         self.emit_call_deprecations(member, Some(module), pos, length);
-        for v in &mut pos_args {
-            *v = std::mem::replace(v, Value::Null).without_slash();
-        }
-        for (_, v) in &mut named {
-            *v = std::mem::replace(v, Value::Null).without_slash();
-        }
         // The `sass:meta` introspection predicates need the evaluator's scopes /
         // definitions, which the value-only `call_module` cannot see.
         if module == "meta" {
-            if let Some(r) = self.try_meta_eval_call(member, &pos_args, &named, pos, length) {
+            if let Some(r) = self.try_meta_eval_call(member, pos_args, named, pos, length) {
                 return r;
             }
         }
         // Call results are slash-free (dart `withoutSlash()` on every call).
-        let v = crate::builtins::call_module(module, member, &pos_args, &named, pos)
+        let v = crate::builtins::call_module(module, member, pos_args, named, pos)
             .map_err(|e| e.with_length_at(pos, length))?;
-        self.emit_color_function_deprecation(member, Some(module), pos, length, &pos_args, &named);
+        self.emit_color_function_deprecation(member, Some(module), pos, length, pos_args, named);
         Ok(v.without_slash())
     }
 

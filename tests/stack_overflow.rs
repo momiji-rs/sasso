@@ -230,6 +230,21 @@ fn the_default_limit_fits_a_one_mib_thread() {
     assert_eq!(err.message, "Stack Overflow");
 }
 
+/// A builtin's argument storage stays live while a nested call evaluates.
+#[test]
+fn nested_builtin_arguments_fit_the_guard_on_a_one_mib_thread() {
+    let err = on_stack(1 << 20, || {
+        compile(
+            r#"@use "sass:math";
+               @function f($n) { @return math.div(1, $number2: f($n + 1)); }
+               a { b: f(0); }"#,
+            &Options::new(),
+        )
+    })
+    .expect_err("must fail");
+    assert_eq!(err.message, "Stack Overflow");
+}
+
 /// A compile that overflowed leaves nothing behind: the next one on the same
 /// thread gets the whole limit again.
 #[test]

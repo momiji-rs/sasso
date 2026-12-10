@@ -13,6 +13,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Short calls to namespaced Sass builtins use stack storage for up to three
+  positional arguments and one trailing keyword. The three-positional form
+  of legacy `if()` also evaluates its chosen branch without a temporary list.
 - Cross-file function and mixin calls reuse their defining file's paths for
   diagnostics, source maps and relative imports. This saves around 27 MiB of
   peak memory when compiling USWDS on Linux/x86-64.
