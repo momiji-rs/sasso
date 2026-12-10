@@ -108,6 +108,13 @@ const STAR_FORWARD_URL: &str = concat!(
     "/bench/corpus/gate/star_forward/entry.scss"
 );
 
+/// The same forwarded settings graph with 24 extensions visible in each module.
+const RULE_FREE_EXTEND_ENTRY: &str = include_str!("../bench/corpus/gate/star_forward/extensions.scss");
+const RULE_FREE_EXTEND_URL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/bench/corpus/gate/star_forward/extensions.scss"
+);
+
 /// Placeholders in one module, `@extend`ed from thirty modules that load it.
 /// Across modules the extension stores merge in an order worked out per module
 /// scope, which one-file `extend_heavy` never reaches.
@@ -231,6 +238,7 @@ fn corpora_still_compile() {
         (USE_GRAPH_ENTRY_URL, USE_GRAPH_ENTRY),
         (USE_GRAPH_REDUNDANT_URL, USE_GRAPH_REDUNDANT),
         (STAR_FORWARD_URL, STAR_FORWARD_ENTRY),
+        (RULE_FREE_EXTEND_URL, RULE_FREE_EXTEND_ENTRY),
         (EXTEND_MODULES_URL, EXTEND_MODULES_ENTRY),
     ] {
         let importer = use_graph_importer();
@@ -408,6 +416,16 @@ fn star_forward_with_url_silent(bencher: Bencher<'_, '_>) {
         let importer = use_graph_importer();
         let opts = diagnostics_live(STAR_FORWARD_URL).with_importer(&importer);
         compile(black_box(STAR_FORWARD_ENTRY), &opts).unwrap()
+    });
+}
+
+/// Forwarding-only modules share the same visible extension registrations.
+#[divan::bench]
+fn rule_free_extend_with_url_silent(bencher: Bencher<'_, '_>) {
+    bencher.bench(|| {
+        let importer = use_graph_importer();
+        let opts = diagnostics_live(RULE_FREE_EXTEND_URL).with_importer(&importer);
+        compile(black_box(RULE_FREE_EXTEND_ENTRY), &opts).unwrap()
     });
 }
 

@@ -7586,13 +7586,13 @@ fn rewrite_nodes_scoped(
     origins: &[String],
     closures: &HashMap<String, crate::fxhash::FxHashSet<String>>,
     private_scopes: &HashMap<String, Vec<String>>,
-    order: &ExtendOrderCtx,
+    order: &mut ExtendOrderCtx,
 ) {
     // The extensions whose origin can reach `scope` along load edges. A
     // private placeholder target (`%-name`/`%_name`) is module-private:
     // only extensions written in the same module (or a caller that spliced it
     // via `meta.load-css` / module-loading `@import`) may match it.
-    let visible: Vec<crate::selector::Extension> = all
+    let visible = all
         .iter()
         .zip(origins.iter())
         .filter(|(e, o)| {
@@ -7606,8 +7606,31 @@ fn rewrite_nodes_scoped(
             };
             reachable && private_ok
         })
-        .map(|(e, _)| e.clone())
-        .collect();
+        .map(|(e, _)| e);
+    // A module containing only wrappers or markers has no rules to rewrite
+    // with its own plan. Deriving extensions can still satisfy a mandatory
+    // target inside a pseudo, even when no CSS is emitted. Derive the first
+    // occurrence of each run. Identical registrations in the same order
+    // would only set the same shared matched cells to true again.
+    let visible: Vec<_> = if nodes
+        .iter()
+        .any(|n| matches!(n, OutNode::Rule { .. } | OutNode::AtRule { .. }))
+    {
+        visible.cloned().collect()
+    } else {
+        let previous = &mut order.last_rule_free;
+        if previous.iter().copied().eq(visible.clone().map(|e| e.reg_idx)) {
+            Vec::new()
+        } else {
+            previous.clear();
+            visible
+                .map(|e| {
+                    previous.push(e.reg_idx);
+                    e.clone()
+                })
+                .collect()
+        }
+    };
     // dart builds ONE `ExtensionStore` per module scope, then extends each rule
     // against it incrementally. Build the scope-fixed extend plan ONCE here and
     // reuse it for every rule in this scope, rather than re-deriving the whole
@@ -7615,7 +7638,7 @@ fn rewrite_nodes_scoped(
     let plan = crate::selector::build_extend_plan(
         &visible,
         scope,
-        if order.has_import_clones {
+        if order.has_import_clones || visible.iter().all(|e| e.origin == scope) {
             crate::fxhash::FxHashMap::default()
         } else {
             order.rank_for(scope)
@@ -7640,6 +7663,8 @@ pub(crate) struct ExtendOrderCtx {
     /// which the pure-`@use` store-merge order below cannot express — fall
     /// back to the legacy fold order for the whole compile.
     pub has_import_clones: bool,
+    /// Most recently derived registration sequence in a scope without rules.
+    last_rule_free: Vec<usize>,
 }
 
 impl ExtendOrderCtx {
@@ -7691,7 +7716,7 @@ fn rewrite_with_scopes(
     origins: &[String],
     closures: &HashMap<String, crate::fxhash::FxHashSet<String>>,
     private_scopes: &HashMap<String, Vec<String>>,
-    order: &ExtendOrderCtx,
+    order: &mut ExtendOrderCtx,
 ) {
     for node in nodes.iter_mut() {
         match node {

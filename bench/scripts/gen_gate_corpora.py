@@ -720,6 +720,16 @@ def star_forward() -> dict[str, str]:
         )
     entry += ["", "@include m.gate-marker;", ""]
     files["entry.scss"] = "\n".join(entry)
+    # The same twelve rule-free modules all see the entry's extensions.
+    # USWDS has hundreds of such scopes with the same registrations.
+    extensions = [HEADER.rstrip("\n")]
+    extensions.extend('@use "bundle_%d";' % b for b in range(1, STAR_BUNDLES + 1))
+    extensions += ['@use "marker" as m;', ""]
+    for i in range(1, 25):
+        extensions.append("%%base-%d { width: %dpx; }" % (i, i))
+        extensions.append(".item-%d { @extend %%base-%d; }" % (i, i))
+    extensions += ["", "@include m.gate-marker;", ""]
+    files["extensions.scss"] = "\n".join(extensions)
     return files
 
 

@@ -495,12 +495,21 @@ impl<'a> Evaluator<'a> {
             extensions = keyed.iter().map(|(_, e, _)| e.clone()).collect();
             origins = keyed.into_iter().map(|(_, _, o)| o).collect();
         }
-        let order = ExtendOrderCtx {
+        let mut order = ExtendOrderCtx {
             rev_deps,
             first_reg,
             has_import_clones,
+            last_rule_free: Vec::new(),
         };
-        rewrite_nodes_scoped(out, "", &extensions, &origins, &closures, &private_scopes, &order);
+        rewrite_nodes_scoped(
+            out,
+            "",
+            &extensions,
+            &origins,
+            &closures,
+            &private_scopes,
+            &mut order,
+        );
 
         // Report the first unmatched non-optional extend. A target that only
         // appears in an omitted bogus-combinator rule still counts as found

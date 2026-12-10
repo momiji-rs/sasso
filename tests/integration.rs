@@ -3027,6 +3027,40 @@ fn extend_targets_a_rule_that_emits_nothing() {
         .starts_with("Error: The target selector was not found."),);
 }
 
+/// Registration alone can satisfy a mandatory extension inside a pseudo,
+/// even when every rule is empty. Measured with dart-sass 1.104.1 on 2026-12-10.
+#[test]
+fn rule_free_extension_plan_matches_nested_target() {
+    assert_eq!(
+        css(".a { @extend .b; } :is(.b) { @extend .missing !optional; }"),
+        ""
+    );
+}
+
+/// A diamond of modules merges later-loaded extenders first. A chained
+/// extension in the entry and a nested pseudo preserve their positions.
+/// Both outputs captured with dart-sass 1.104.1 on 2026-12-10.
+#[test]
+fn extend_merge_order_with_plain_and_pseudo_extenders() {
+    let importer = MemImporter(HashMap::from([
+        ("base".into(), "%base { color: blue }".into()),
+        ("left".into(), r#"@use "base"; .left { @extend %base }"#.into()),
+        ("right".into(), r#"@use "base"; .right { @extend %base }"#.into()),
+    ]));
+    let entry = r#"@use "left"; @use "right";
+        .leaf { @extend .left }
+        .wrapper:has(:is(.leaf)) { @extend .right }"#;
+    let options = Options::default().with_importer(&importer);
+    assert_eq!(
+        compile(entry, &options).unwrap(),
+        ".right, .wrapper:has(:is(.leaf)), .left, .leaf {\n  color: blue;\n}"
+    );
+    assert_eq!(
+        compile(entry, &options.with_style(OutputStyle::Compressed)).unwrap(),
+        ".right,.wrapper:has(:is(.leaf)),.left,.leaf{color:blue}"
+    );
+}
+
 /// The cross-media check sees only the selectors an extension can reach, by
 /// the extend rewrite's own visibility rule (review on #285): a module's
 /// extensions reach that module and the modules it loads, never a sibling, and

@@ -13,6 +13,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Stylesheets with many modules that emit no rules use less memory during
+  `@extend`. The compiler reuses the work of matching an identical sequence
+  of registrations and computes module merge order only for foreign extensions.
 - Modules that re-export large sets of Sass variables, functions and mixins via
   `@forward` use less memory. The compiler reuses each member's defining
   module and shares the variable read/write table when those bindings coincide.

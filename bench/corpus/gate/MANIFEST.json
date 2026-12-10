@@ -205,6 +205,10 @@
       "bytes": 16484,
       "sha256": "06e19bab9ee462c9"
     },
+    "star_forward/extensions.scss": {
+      "bytes": 1618,
+      "sha256": "fdf6fb7b0abd64e4"
+    },
     "use_graph/_mixins.scss": {
       "bytes": 559,
       "sha256": "8e096421c270b512"
