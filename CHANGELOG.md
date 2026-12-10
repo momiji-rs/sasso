@@ -13,6 +13,8 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Map accessors borrow their key paths. Map updates reuse immutable child maps
+  and copy each changed ancestor directly into the result.
 - The expression parser finishes an operand immediately when it reaches a
   delimiter. Map literals and call arguments skip repeated precedence checks.
 - Short calls to namespaced Sass builtins use stack storage for up to three
@@ -31,6 +33,11 @@ Conformance is tracked separately as a ratchet against the official
   the key text while building the map, preserving insertion order and Sass's
   duplicate-key diagnostics. On Linux/x86-64, compiling Font Awesome fell
   from 13.2 to 4.3 ms. A new CodSpeed case builds a 2,048-entry icon map.
+
+### Fixed
+
+- Map equality involving NaN now matches Dart Sass when `map.deep-merge`
+  receives an empty operand or `map.deep-remove` misses its final key.
 
 ## [0.22.2] - 2026-12-10
 

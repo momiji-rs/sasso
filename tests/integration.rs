@@ -94,6 +94,28 @@ fn large_map_literal_key_equality_and_evaluation_order() {
     );
 }
 
+/// Map copies can be observed via a NaN member. Captured with dart-sass
+/// 1.104.1 on 2026-12-10, along with null and nested-key access.
+#[test]
+fn map_access_paths_and_result_identity() {
+    let source = r#"@use "sass:map";
+@use "sass:math";
+$nan: (x: math.div(0, 0));
+$m: (a: (b: null), c: 2);
+.x {
+  present: map.has-key($m, "a", b) map.has-key($map: $m, $key: c);
+  absent: map.has-key($m, c, b) map.has-key((), x);
+  nested: map.get(map.set($m, a, b, 3), a, b);
+  original: map.get($m, a, b) == null;
+  shallow: $nan == map.merge($nan, ());
+  deep: ($nan == map.deep-merge($nan, ())) ($nan == map.deep-merge((), $nan));
+  remove: ($nan == map.deep-remove($nan, absent)) ($nan == map.deep-remove($nan, absent, x));
+}
+"#;
+    let expected = ".x {\n  present: true true;\n  absent: false false;\n  nested: 3;\n  original: true;\n  shallow: false;\n  deep: true true;\n  remove: true false;\n}\n";
+    assert_eq!(css(source), expected);
+}
+
 /// An in-memory importer for `@import` tests.
 struct MemImporter(HashMap<String, String>);
 
