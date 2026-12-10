@@ -11299,6 +11299,218 @@ fn load_css_subtree_clone_and_blank_gating() {
 }
 
 #[test]
+fn load_css_private_placeholder_extend() {
+    let dir = std::env::temp_dir().join(format!("sasso_parity_lc_priv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = |n: &str, b: &str| std::fs::write(dir.join(n), b).unwrap();
+    let imp = FsImporter::new(vec![dir.clone()]);
+    let opts = Options::default().with_importer(&imp);
+
+    // 1. Issue #321 repro: module defines and @extends its own %- and %_ placeholders.
+    w(
+        "_part_dash.scss",
+        "%-title { color: red; }\n.a { @extend %-title; }\n",
+    );
+    w(
+        "_part_under.scss",
+        "%_title { color: blue; }\n.b { @extend %_title; }\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"part_dash\");\n",
+            &opts
+        )
+        .unwrap(),
+        ".a {\n  color: red;\n}"
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"part_under\");\n",
+            &opts
+        )
+        .unwrap(),
+        ".b {\n  color: blue;\n}"
+    );
+
+    // 2. Subtree isolation: same private placeholder name in base and child stay independent.
+    w(
+        "_iso_base.scss",
+        "%-priv { color: blue; }\n.from-base { @extend %-priv; }\n",
+    );
+    w(
+        "_iso_child.scss",
+        "@use \"iso_base\";\n%-priv { color: red; }\n.from-child { @extend %-priv; }\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"iso_child\");\n",
+            &opts
+        )
+        .unwrap(),
+        ".from-base {\n  color: blue;\n}\n\n.from-child {\n  color: red;\n}"
+    );
+
+    // 3. Subtree privacy: child cannot extend base's private placeholder even under load-css.
+    w("_priv_base.scss", "%-priv { color: blue; }\n");
+    w(
+        "_priv_child_opt.scss",
+        "@use \"priv_base\";\n.from-child { @extend %-priv !optional; }\n",
+    );
+    w(
+        "_priv_child_req.scss",
+        "@use \"priv_base\";\n.from-child { @extend %-priv; }\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"priv_child_opt\");\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    assert!(compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"priv_child_req\");\n",
+        &opts
+    )
+    .is_err());
+
+    // 4. Caller splicing vs transitive privacy: direct caller can extend loaded
+    // module's private placeholder; a @user of that caller cannot.
+    w("_splice_part.scss", "%-priv { color: red; }\n");
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"splice_part\");\n.in-main { @extend %-priv; }\n",
+            &opts
+        )
+        .unwrap(),
+        ".in-main {\n  color: red;\n}"
+    );
+    w(
+        "_splice_caller.scss",
+        "@use \"sass:meta\";\n@include meta.load-css(\"splice_part\");\n",
+    );
+    assert!(compile("@use \"splice_caller\";\n.in-main { @extend %-priv; }\n", &opts).is_err());
+    assert_eq!(
+        compile(
+            "@use \"splice_caller\";\n.in-main { @extend %-priv !optional; }\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+
+    // 5. Nested meta.load-css inside a selector.
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n.wrap {\n  @include meta.load-css(\"part_dash\");\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ".wrap .a {\n  color: red;\n}"
+    );
+
+    // 6. Nested meta.load-css inside meta.load-css (both @use + load-css and inside @media).
+    w("_inner_nest.scss", "%-p { color: red; }\n.i { @extend %-p; }\n");
+    w(
+        "_outer_nest.scss",
+        "@use \"sass:meta\";\n%-p { color: blue; }\n.o { @extend %-p; }\n@include meta.load-css(\"inner_nest\");\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@use \"outer_nest\";\n@include meta.load-css(\"outer_nest\");\n.m { @extend %-p; }\n",
+            &opts
+        )
+        .unwrap(),
+        // Note: `sasso` uses `legacy_order` when `load_css_copies` is non-empty,
+        // which reverses multi-extender order on placeholders relative to dart-sass,
+        // while still enforcing the exact per-copy privacy sets:
+        // `@use "outer_nest"`'s copies exclude `.m`; `meta.load-css("outer_nest")`'s include `.m`.
+        ".o {\n  color: blue;\n}\n\n.i, .o {\n  color: red;\n}\n\n.o, .m {\n  color: blue;\n}\n\n.i, .m, .o {\n  color: red;\n}"
+    );
+    w(
+        "_outer_media.scss",
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"inner_nest\");\n}\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"outer_media\");\n",
+            &opts
+        )
+        .unwrap(),
+        "@media screen {\n  .i {\n    color: red;\n  }\n}"
+    );
+
+    // 7. @import of a file that @uses a module with a private placeholder.
+    w("_imp_wrap.scss", "@use \"part_dash\";\n");
+    assert_eq!(
+        compile("@import \"imp_wrap\";\n", &opts).unwrap(),
+        ".a {\n  color: red;\n}"
+    );
+
+    // 8. @media checks with private placeholders in meta.load-css.
+    w(
+        "_media_cross.scss",
+        "%-title { color: red; }\n@media screen {\n  .a { @extend %-title; }\n}\n",
+    );
+    let err_inner = compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"media_cross\");\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_inner.contains("You may not @extend selectors across media queries."));
+    let err_main = compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"splice_part\");\n@media screen {\n  .m { @extend %-priv; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_main.contains("You may not @extend selectors across media queries."));
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"splice_part\");\n  .m { @extend %-priv; }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        "@media screen {\n  .m {\n    color: red;\n  }\n}"
+    );
+
+    // 9. Empty private placeholder in meta.load-css.
+    w("_empty_priv.scss", "%-empty {}\n");
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"empty_priv\");\n.m { @extend %-empty; }\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    w(
+        "_empty_caller.scss",
+        "@use \"sass:meta\";\n@include meta.load-css(\"empty_priv\");\n",
+    );
+    assert!(compile("@use \"empty_caller\";\n.m { @extend %-empty; }\n", &opts).is_err());
+
+    // 10. Unused private placeholder in base followed by real rule in child: no leading blank line.
+    w("_unused_base.scss", "%-unused { color: red; }\n");
+    w(
+        "_unused_child.scss",
+        "@use \"unused_base\";\n.from-child { color: red; }\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"unused_child\");\n",
+            &opts
+        )
+        .unwrap(),
+        ".from-child {\n  color: red;\n}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unescaped_line_break_ends_no_quoted_string() {
     // A quoted string may not hold a raw LF, CR or FF: dart's
     // `_interpolatedString` fails on one with `Expected "<quote>".`, wherever
