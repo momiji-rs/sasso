@@ -11511,6 +11511,128 @@ fn load_css_private_placeholder_extend() {
 }
 
 #[test]
+fn load_css_and_import_copy_edge_cases() {
+    let dir = std::env::temp_dir().join(format!("sasso_parity_lc_review_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = |n: &str, b: &str| std::fs::write(dir.join(n), b).unwrap();
+    let imp = FsImporter::new(vec![dir.clone()]);
+    let opts = Options::default().with_importer(&imp);
+
+    // 1. Empty / omitted target sites in meta.load-css validate @media contexts.
+    w("_empty_priv.scss", "%-empty {}\n");
+    w("_empty_pub.scss", ".empty {}\n");
+    let err_empty_priv = compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"empty_priv\");\n@media screen {\n  .m { @extend %-empty; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_empty_priv.contains("You may not @extend selectors across media queries."));
+    let err_empty_pub = compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"empty_pub\");\n@media screen {\n  .m { @extend .empty; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_empty_pub.contains("You may not @extend selectors across media queries."));
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"empty_priv\");\n  .m { @extend %-empty; }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    w(
+        "_empty_media_outer.scss",
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"empty_priv\");\n}\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"empty_media_outer\");\n@media screen {\n  .m { @extend %-empty; }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    let err_nested_empty_media = compile(
+        "@use \"sass:meta\";\n@include meta.load-css(\"empty_media_outer\");\n@media print {\n  .m { @extend %-empty; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_nested_empty_media.contains("You may not @extend selectors across media queries."));
+
+    // 2. Intermediate @use inside @import does not gain private access to upstream placeholders.
+    w("_imp_priv_base.scss", "%-p { color: red; }\n");
+    w(
+        "_imp_priv_child_req.scss",
+        "@use \"imp_priv_base\";\n.c { @extend %-p; }\n",
+    );
+    w(
+        "_imp_priv_child_opt.scss",
+        "@use \"imp_priv_base\";\n.c { @extend %-p !optional; }\n",
+    );
+    w("_imp_priv_wrap_req.scss", "@use \"imp_priv_child_req\";\n");
+    w("_imp_priv_wrap_opt.scss", "@use \"imp_priv_child_opt\";\n");
+    assert!(compile("@import \"imp_priv_wrap_req\";\n", &opts).is_err());
+    assert_eq!(
+        compile("@import \"imp_priv_wrap_opt\";\n.m { @extend %-p; }\n", &opts).unwrap(),
+        ".m {\n  color: red;\n}"
+    );
+
+    // 3. Reused copy scopes in @import still grant load edges to subsequent callers.
+    w("_reuse_base.scss", ".foo { color: red; }\n");
+    w(
+        "_reuse_child.scss",
+        "@use \"reuse_base\";\n.bar { @extend .foo; }\n",
+    );
+    w(
+        "_reuse_wrap.scss",
+        "@use \"reuse_base\";\n@use \"reuse_child\";\n",
+    );
+    assert_eq!(
+        compile("@import \"reuse_wrap\";\n", &opts).unwrap(),
+        ".foo, .bar {\n  color: red;\n}"
+    );
+    w("_reuse_inner.scss", ".in-inner { color: green; }\n");
+    w(
+        "_reuse_mid.scss",
+        "@use \"sass:meta\";\n@include meta.load-css(\"reuse_inner\");\n",
+    );
+    w(
+        "_reuse_mid_child.scss",
+        "@use \"reuse_mid\";\n.bar { @extend .in-inner; }\n",
+    );
+    w(
+        "_reuse_mid_wrap.scss",
+        "@use \"reuse_mid\";\n@use \"reuse_mid_child\";\n",
+    );
+    assert_eq!(
+        compile("@import \"reuse_mid_wrap\";\n", &opts).unwrap(),
+        ".in-inner, .bar {\n  color: green;\n}"
+    );
+
+    // 4. Nested meta.load-css preserves metadata-only (empty) inner copies for direct caller only.
+    w(
+        "_empty_outer.scss",
+        "@use \"sass:meta\";\n@include meta.load-css(\"empty_priv\");\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@include meta.load-css(\"empty_outer\");\n.m { @extend %-empty; }\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    assert!(compile("@use \"empty_outer\";\n.m { @extend %-empty; }\n", &opts).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unescaped_line_break_ends_no_quoted_string() {
     // A quoted string may not hold a raw LF, CR or FF: dart's
     // `_interpolatedString` fails on one with `Expected "<quote>".`, wherever

@@ -1825,6 +1825,13 @@ pub(super) struct LoadCssCopy {
     /// `source_module` itself plus every `meta.load-css` / module-loading `@import` caller
     /// that spliced it in (accumulated when a clone is re-cloned).
     pub(super) private_origins: Vec<String>,
+    /// Effective `@media` context at the call site where this copy was spliced
+    /// (inheriting an outer copy's media when re-cloning an embedded copy).
+    pub(super) media: Option<String>,
+    /// Diagnostic span of the enclosing `@media` query, if any.
+    pub(super) media_span: Option<SourceSpan>,
+    /// `extends.len()` when this copy was spliced into the caller.
+    pub(super) extend_base: usize,
 }
 
 /// A pending `@extend`, captured during eval and applied after flattening.
@@ -7396,6 +7403,33 @@ impl<'a> SiteRef<'a> {
 
     pub(super) fn module(&self) -> &'a str {
         self.module
+    }
+
+    pub(super) fn media(&self) -> Option<&'a str> {
+        self.media
+    }
+
+    pub(super) fn media_span(&self) -> Option<SourceSpan> {
+        self.media_span
+    }
+
+    /// Replay this site under a cloned copy scope with its effective media
+    /// context and registration timing.
+    pub(super) fn in_copy(
+        &self,
+        copy_key: &'a str,
+        media: Option<&'a str>,
+        media_span: Option<SourceSpan>,
+        extend_base: usize,
+    ) -> SiteRef<'a> {
+        SiteRef {
+            module: copy_key,
+            selectors: self.selectors,
+            media,
+            extend_base,
+            lines: self.lines,
+            media_span,
+        }
     }
 }
 

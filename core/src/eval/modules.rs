@@ -362,43 +362,61 @@ impl<'a> Evaluator<'a> {
         // dart checks media contexts as extensions and selectors register,
         // which this deferred pass replays (see `first_media_error`). It needs
         // `extensions` in registration order, so it runs before any reorder.
-        let sites: Vec<SiteRef<'_>> = (self.placeholder_rules.iter().chain(&self.bogus_selectors))
-            .map(TargetSite::site)
-            .chain(self.empty_rules.iter().map(EmptyRule::site))
-            .collect();
-        let locate = |lines: &SrcLines, selectors: &[String], target: &crate::selector::Simple| {
-            let file = if lines.map_file != 0 {
-                lines.map_file
-            } else {
-                lines.file
+        let media_err = {
+            let copies = self.load_css_copies.borrow();
+            let mut sites: Vec<SiteRef<'_>> = (self.placeholder_rules.iter().chain(&self.bogus_selectors))
+                .map(TargetSite::site)
+                .chain(self.empty_rules.iter().map(EmptyRule::site))
+                .collect();
+            if !copies.is_empty() {
+                let base_count = sites.len();
+                for copy in copies.iter() {
+                    for i in 0..base_count {
+                        if sites[i].module() == copy.source_module {
+                            let (media, media_span) = match sites[i].media() {
+                                Some(m) => (Some(m), sites[i].media_span()),
+                                None => (copy.media.as_deref(), copy.media_span),
+                            };
+                            sites.push(sites[i].in_copy(&copy.copy_key, media, media_span, copy.extend_base));
+                        }
+                    }
+                }
+            }
+            let locate = |lines: &SrcLines, selectors: &[String], target: &crate::selector::Simple| {
+                let file = if lines.map_file != 0 {
+                    lines.map_file
+                } else {
+                    lines.file
+                };
+                let line = if lines.map_line != 0 {
+                    lines.map_line
+                } else {
+                    lines.start
+                };
+                let (_, source) = self.file_diag.get((file as usize).checked_sub(1)?)?;
+                let span = crate::selector::locate_compound(
+                    source,
+                    line as usize,
+                    lines.start_col as usize + 1,
+                    if lines.start != 0 { lines.start } else { line } as usize,
+                    target,
+                    selectors,
+                )?;
+                Some(super::SourceSpan { file, span })
             };
-            let line = if lines.map_line != 0 {
-                lines.map_line
-            } else {
-                lines.start
-            };
-            let (_, source) = self.file_diag.get((file as usize).checked_sub(1)?)?;
-            let span = crate::selector::locate_compound(
-                source,
-                line as usize,
-                lines.start_col as usize + 1,
-                if lines.start != 0 { lines.start } else { line } as usize,
-                target,
-                selectors,
-            )?;
-            Some(super::SourceSpan { file, span })
+            first_media_error(
+                &self.extends,
+                &extensions,
+                out,
+                &sites,
+                &closures,
+                &private_scopes,
+                &self.media_context_aliases,
+                &self.media_node_spans,
+                &locate,
+            )
         };
-        if let Some((pos, message, conflict)) = first_media_error(
-            &self.extends,
-            &extensions,
-            out,
-            &sites,
-            &closures,
-            &private_scopes,
-            &self.media_context_aliases,
-            &self.media_node_spans,
-            &locate,
-        ) {
+        if let Some((pos, message, conflict)) = media_err {
             return Err(self.media_conflict_error(pos, message, conflict));
         }
         // The store-merge order context: reverse load edges + first-load
@@ -815,17 +833,28 @@ impl<'a> Evaluator<'a> {
         let n = self.copy_counter.get() + 1;
         self.copy_counter.set(n);
         let caller = self.current_module.clone();
-        let (source_module, mut private_origins) = {
+        let (source_module, mut private_origins, prev_media, prev_media_span) = {
             let copies = self.load_css_copies.borrow();
             if let Some(prev) = copies.iter().find(|c| c.copy_key == cloned_from) {
-                (prev.source_module.clone(), prev.private_origins.clone())
+                (
+                    prev.source_module.clone(),
+                    prev.private_origins.clone(),
+                    prev.media.clone(),
+                    prev.media_span,
+                )
             } else {
-                (cloned_from.to_string(), vec![cloned_from.to_string()])
+                (cloned_from.to_string(), vec![cloned_from.to_string()], None, None)
             }
         };
         if !private_origins.iter().any(|o| o == &caller) {
             private_origins.push(caller.clone());
         }
+        let caller_media = self.media_context();
+        let caller_media_span = self.media_queries.last().and_then(|q| q.span);
+        let (media, media_span) = match prev_media {
+            Some(m) => (Some(m), prev_media_span.or(caller_media_span)),
+            None => (caller_media, caller_media_span),
+        };
         let tag = if is_import { "#import" } else { "#copy" };
         let copy_key = format!("{source_module}{tag}{n}");
         self.module_deps
@@ -841,6 +870,9 @@ impl<'a> Evaluator<'a> {
             source_module,
             subtree_roots: vec![subtree_root.to_string()],
             private_origins,
+            media,
+            media_span,
+            extend_base: self.extends.len(),
         });
         (copy_key, idx)
     }
@@ -857,6 +889,7 @@ impl<'a> Evaluator<'a> {
         is_import: bool,
         skip_plain_scopes: bool,
         created: &mut Vec<usize>,
+        recloned_sources: &mut crate::fxhash::FxHashSet<String>,
     ) -> Vec<OutNode> {
         let mut out = Vec::with_capacity(nodes.len());
         for n in nodes {
@@ -865,7 +898,15 @@ impl<'a> Evaluator<'a> {
                     if k.contains("#copy") || k.contains("#import") || !skip_plain_scopes {
                         let (new_key, idx) = self.alloc_copy_scope(k, subtree_root, is_import);
                         created.push(idx);
-                        let cloned_inner = self.reclone_nodes(inner, subtree_root, is_import, false, created);
+                        recloned_sources.insert(k.clone());
+                        let cloned_inner = self.reclone_nodes(
+                            inner,
+                            subtree_root,
+                            is_import,
+                            false,
+                            created,
+                            recloned_sources,
+                        );
                         out.push(OutNode::ModuleScope {
                             key: new_key,
                             nodes: cloned_inner,
@@ -880,7 +921,8 @@ impl<'a> Evaluator<'a> {
                     kind,
                     lines,
                 } => {
-                    let body = self.reclone_nodes(body, subtree_root, is_import, false, created);
+                    let body =
+                        self.reclone_nodes(body, subtree_root, is_import, false, created, recloned_sources);
                     out.push(OutNode::AtRule {
                         name: name.clone(),
                         prelude: prelude.clone(),
@@ -907,13 +949,17 @@ impl<'a> Evaluator<'a> {
     ) {
         if let Some(existing_indices) = visited.get(key).cloned() {
             if reused.insert(key.to_string()) {
+                let caller = self.current_module.clone();
                 {
                     let mut copies = self.load_css_copies.borrow_mut();
+                    let mut caller_deps = self.module_deps.borrow_mut();
+                    let entry = caller_deps.entry(caller).or_default();
                     for idx in existing_indices {
                         if let Some(copy) = copies.get_mut(idx) {
                             if !copy.subtree_roots.iter().any(|r| r == subtree_root) {
                                 copy.subtree_roots.push(subtree_root.to_string());
                             }
+                            entry.insert(copy.copy_key.clone());
                         }
                     }
                 }
@@ -942,7 +988,31 @@ impl<'a> Evaluator<'a> {
         let css = self.module_cache.borrow().get(key).map(|m| m.css.clone());
         if let Some(css) = css {
             let mut created = Vec::new();
-            let mut own_nodes = self.reclone_nodes(&css, subtree_root, is_import, true, &mut created);
+            let mut recloned_sources = crate::fxhash::FxHashSet::default();
+            let mut own_nodes = self.reclone_nodes(
+                &css,
+                subtree_root,
+                is_import,
+                true,
+                &mut created,
+                &mut recloned_sources,
+            );
+            // Re-clone any metadata-only embedded copies (e.g. empty placeholder modules
+            // loaded via `meta.load-css` that emitted no `ModuleScope` node into `css`).
+            let key_deps = self.module_deps.borrow().get(key).cloned();
+            if let Some(key_deps) = key_deps {
+                let missing: Vec<String> = self
+                    .load_css_copies
+                    .borrow()
+                    .iter()
+                    .filter(|c| key_deps.contains(&c.copy_key) && !recloned_sources.contains(&c.copy_key))
+                    .map(|c| c.copy_key.clone())
+                    .collect();
+                for k in missing {
+                    let (_, idx) = self.alloc_copy_scope(&k, subtree_root, is_import);
+                    created.push(idx);
+                }
+            }
             let mut had_leading_blank = false;
             while matches!(own_nodes.first(), Some(OutNode::Blank)) {
                 own_nodes.remove(0);
@@ -1328,9 +1398,9 @@ impl<'a> Evaluator<'a> {
         // module (for per-import re-emission) before splicing into the
         // caller's sink.
         let mut css_buf: Vec<OutNode> = Vec::new();
-        // A `meta.load-css` copy is not the main tree: a module first loaded
-        // while evaluating it is not emitted there yet.
-        let outside = is_load_css || !self.outside_main.is_empty();
+        // A `meta.load-css` or `@import` copy is not the main tree: a module
+        // first loaded while evaluating it is not emitted there yet.
+        let outside = force_reemit || !self.outside_main.is_empty();
         if outside {
             self.outside_main.push(crate::fxhash::FxHashSet::default());
         }
@@ -1443,6 +1513,7 @@ impl<'a> Evaluator<'a> {
         let saved_consumed = std::mem::take(&mut self.consumed_config);
         let saved_selector = self.current_selector.take();
         let saved_module = std::mem::replace(&mut self.current_module, key.to_string());
+        let saved_import_clone = self.import_clone.take();
         self.loading.push(key.to_string());
 
         // A `$var: ... !global` anywhere in the module — even in a branch that
@@ -1526,6 +1597,7 @@ impl<'a> Evaluator<'a> {
         self.consumed_config = saved_consumed;
         self.current_selector = saved_selector;
         self.current_module = saved_module;
+        self.import_clone = saved_import_clone;
         self.current_file_dir = saved_dir;
         self.current_canonical = saved_canonical;
         self.current_url = saved_url;
