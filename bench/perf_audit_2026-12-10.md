@@ -165,3 +165,52 @@ Bulma 第一輪 map 修正版慢 2.2%，指令則少 0.6%。為檢查這項差�
 - 對 pinned dart-sass 1.104.1 另跑 502 個 live parity 測試，全數通過。新增離線測試覆蓋字串引號與插值、單位換算、巢狀 map key、插入順序與錯誤優先順序。新 gate 在 expanded / compressed 均與 dart-sass 逐位元相同。[離線 regression](../tests/integration.rs) · [gate 產生器](scripts/gen_gate_corpora.py)
 - 表中七個 workload 另比較三版本在兩種 style、無 map 與內嵌 map 並帶來源內容時的 stdout、stderr 及成功狀態，全部相同。
 - 本機 release benchmark 可執行新增的 `large_map_literal_with_url_silent`。另用 debug 跑 benchmark 時，舊版的 selector preflight 已會卡住，變更版在該處收到 SIGSEGV。上表一律量 release。遠端 PR 的 CodSpeed gate 仍需在發布分支後執行。
+
+## USWDS 的模組記憶體與平行編譯
+
+2026-12-10，從含有大型 map 修正的 `c5eee80` 比到 `4edab75`。兩個一般 release CLI 都安裝相同的 scoped allocator，採預設功能與 expanded 輸出。下表用乾淨 commit 重建後的獨立量測窗口。flagship 單入口固定在 CPU 4，檔案快取已暖，各版本輪替六輪。時間取較長的 CLI 迴圈，指令取長短迴圈的差，峰值 RSS 每次另起程序編譯一次。
+
+| 輸入 | 暖編譯 ms，修改前 → 後 | 時間變化 | 指令 M/compile，前 → 後 | 峰值 RSS MiB，前 → 後 |
+|---|---:|---:|---:|---:|
+| USWDS | 219.21 → 169.01 | -22.9% | 2,756.68 → 2,155.98 | 457.06 → 255.05 |
+| 新的無規則模組 `@extend` gate | 0.85 → 0.51 | -39.9% | 12.43 → 7.87 | 11.57 → 9.53 |
+| `star_forward` | 0.96 → 0.89 | -7.5% | 17.99 → 16.93 | 11.32 → 9.31 |
+| Bootstrap | 42.94 → 43.17 | +0.5% | 674.93 → 674.91 | 59.83 → 59.84 |
+| Bulma | 119.54 → 121.48 | +1.6% | 1,875.61 → 1,868.75 | 215.96 → 211.96 |
+| `extend_heavy` | 3.09 → 3.10 | +0.3% | 48.14 → 48.15 | 17.69 → 17.68 |
+| `extend_modules` | 2.33 → 2.31 | -0.7% | 43.37 → 43.34 | 15.52 → 15.51 |
+| `use_graph` | 0.97 → 0.96 | -1.4% | 10.67 → 10.51 | 9.59 → 7.51 |
+| 2,048 鍵 map | 0.65 → 0.64 | -0.8% | 10.34 → 10.34 | 9.33 → 9.32 |
+
+USWDS 單次峰值省下 202 MiB。另一輪獨立交錯量測得到 218.59 → 171.15 ms、457.01 → 254.98 MiB。Bulma 的兩個窗口分別慢 1.6% 與 1.1%，峰值約少 4 MiB。Bootstrap 的時間差小於 1%。
+
+### 配置發生在哪裡
+
+| USWDS arena 游標指標，MiB | 修改前 | 修改後 |
+|---|---:|---:|
+| 進入 `apply_extends` 時已使用 | 263.02 | 226.46 |
+| `apply_extends` 新增 | 184.15 | 18.35 |
+| `hoist_css_imports` 新增 | 0.00 | 0.00 |
+| 上述兩階段結束時已使用 | 447.17 | 244.80 |
+
+這四列來自以相同命令、相同來源路徑執行的階段探針。專案路徑也會被記錄及複製，另一次使用較長絕對路徑取得的擴展用量為 184.45 MiB。單次程序的峰值 RSS 另外包含後續 CSS 序列化、程式碼與其他實體頁面。
+
+- **模組擴展。** 基線的 553 個 scope 只有 13 種不同的可見註冊序列。有 269 個不含自身規則的 scope 重複處理同一組 27 個 `@extend`。細分探針把 163.37 MiB 歸到建立各 scope 的 plan，包含推導擴展的 130.61 MiB 及計算模組合併順位的 29.52 MiB。修正保留上一個無規則 scope 的註冊序列。遇到相同序列就沿用先前已完成的配對，繼續走訪子模組。只有外部擴展需要排序時才計算順位。第一次推導仍會設定共用的配對旗標，像 `.a { @extend .b; } :is(.b) { @extend .missing !optional; }` 在 dart-sass 1.104.1 會成功產生空 CSS，直接省略第一次會誤報找不到 `.b`。[scope 與配對](../core/src/eval/mod.rs) · [離線案例](../tests/integration.rs)
+- **模組轉發。** `932a1c9` 直接讀取模組的成員表，以表內現有的定義模組身分檢查衝突，省去轉發快照與三份身分索引。在沒有本地變數、轉發鍵全部採標準拼法的模組，讀取與賦值可共用同一張來源表。本地遮蔽與非標準拼法保留舊查找規則。單獨套用時，另一份 checkout 的 USWDS 實測為 218.94 → 207.45 ms、462.28 → 426.25 MiB。[模組轉發](../core/src/eval/modules.rs)
+
+### 八個獨立入口的吞吐量
+
+每個入口都是一個獨立的 SCSS 檔，各自載入同一份完整 USWDS。用 CLI 的 `-j` 編譯八個 `in:out` 配對，產生 CSS 後用 `--no-css` 丟棄。允許使用旗艦機的 16 個實體核心，兩個 release 各跑六輪，輪替先後，取每批含啟動與輸入讀取時間的中位數。
+
+| workers | 每批 ms，修改前 → 後 | 時間變化 | 整個程序峰值 RSS GiB，前 → 後 |
+|---:|---:|---:|---:|
+| 1 | 1,770.85 → 1,373.30 | -22.4% | 0.45 → 0.25 |
+| 4 | 549.71 → 385.53 | -29.9% | 1.77 → 0.98 |
+| 8 | 389.41 → 268.76 | -31.0% | 3.50 → 1.92 |
+
+### 驗證與剩餘熱點
+
+- 從乾淨的 `4edab75` 重建，在相同輸入路徑下對照修改前二進位檔，expanded、compressed 各 14,258 次 sass-spec 編譯的 stdout、stderr 與退出狀態完全一致。兩種輸出格式的 ratchet 分別保持 14,114、14,052 通過，逐案回歸與新增通過均為零。
+- 502 個 opt-in parity 測試通過。使用相同的 dart-sass 1.104.1 再跑 source map 與 CLI 相容性三個套件，共 121 項通過。十組輸入在兩種 style 與兩種 source map 選項的 40 組對照中，修改前後的 CSS 與診斷皆一致。新的 gate 在兩種 style 都與 dart-sass 逐位元相同。[CodSpeed case](../benches/compile.rs) · [gate 產生器](scripts/gen_gate_corpora.py)
+- 通過 Rust 1.74、rustfmt、Clippy 與 `cargo test --all-features`。本機 CodSpeed walltime benchmark 可執行，託管的 PR 效能 gate 尚待送出分支。
+- 現在 USWDS 在擴展前已使用約 226 MiB。以修正版每跨 64 KiB arena 游標取一次呼叫堆疊，最大單一配置點是 `eval_call_args_inner` 為顯式位置參數預留的向量，估計約 30.7 MiB。接下來可量每次呼叫實際填入的位置參數數量，並追蹤 `meta` 轉呼叫是否再次建立向量。這個估計值包含必要的參數儲存空間，可節省的比例仍需實測。[參數求值](../core/src/eval/control_flow.rs)
