@@ -479,6 +479,25 @@ fn many_sibling_chains_still_compile() {
     assert!(css.contains("b: 100 100"), "{css}");
 }
 
+/// A chain can fit on its own and still make an enclosing, looser chain
+/// overflow. Either operand of that first outer operator can supply the depth.
+#[test]
+fn a_tighter_operand_contributes_its_depth_to_the_enclosing_chain() {
+    // Just over half the 6 MiB limit at the debug/release charge per level.
+    let terms = if cfg!(debug_assertions) { 120 } else { 1500 };
+    for (inner, outer) in [("*", "+"), ("+", "<"), ("<", "=="), ("==", "and"), ("and", "or")] {
+        let operand = vec!["1"; terms].join(&format!(" {inner} "));
+        let tail = format!(" {outer} 1").repeat(terms);
+        for start in [operand.clone(), format!("1 {outer} {operand}")] {
+            // Leave the function uncalled so only parsing can detect the depth.
+            assert_overflows(
+                format!("@function f() {{ @return {start}{tail}; }}"),
+                Syntax::Scss,
+            );
+        }
+    }
+}
+
 /// Deep sibling groups joined by an operator, `(g) + (g) + (g)`: the tree is
 /// no deeper than one group, so adding groups never makes it fail.
 #[test]
