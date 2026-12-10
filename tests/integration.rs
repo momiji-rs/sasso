@@ -4033,6 +4033,47 @@ shadow.$accent-color: 3;
     );
 }
 
+/// dart-sass 1.104.1 on 2026-12-10. A second forward to the same home
+/// refreshes the value that a subsequent legacy import brings into scope.
+#[test]
+fn repeated_forward_refreshes_the_imported_snapshot() {
+    let importer = MemImporter(HashMap::from([
+        ("origin".into(), "$x: 1 !default;".into()),
+        ("setter".into(), "@use 'origin'; origin.$x: 2;".into()),
+        (
+            "facade".into(),
+            "@forward 'origin'; @use 'setter'; @forward 'origin';".into(),
+        ),
+    ]));
+    let result = compile(
+        "@import 'facade'; .a { v: $x; }",
+        &Options::default().with_importer(&importer),
+    )
+    .unwrap();
+    assert_eq!(result, ".a {\n  v: 2;\n}");
+}
+
+#[test]
+fn first_conflicting_variable_after_a_forward() {
+    // Captured with dart-sass 1.104.1 on 2026-12-10. Moving the staging
+    // hash table directly into the facade's scope reported a different name.
+    let vars = "$a: 1; $c: 1; $e: 1;";
+    let importer = MemImporter(HashMap::from([
+        ("a".into(), vars.into()),
+        ("b".into(), vars.into()),
+        ("facade".into(), "@forward 'a';".into()),
+    ]));
+    let err = compile(
+        "@forward 'b'; @forward 'facade';",
+        &Options::default().with_importer(&importer),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        "Two forwarded modules both define a variable named $a."
+    );
+}
+
 #[test]
 fn a_forwarded_removed_sass_color_member_keeps_its_own_name() {
     // A `@forward` re-exports the removed members like any other, and a prefix

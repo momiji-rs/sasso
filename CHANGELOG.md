@@ -13,6 +13,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Modules accumulate each forwarded variable's snapshot and live binding in
+  one temporary table. Large forwarding graphs can release old table storage
+  during compilation.
 - Map accessors borrow their key paths. Map updates reuse immutable child maps
   and copy each changed ancestor directly into the result.
 - The expression parser finishes an operand immediately when it reaches a

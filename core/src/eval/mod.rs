@@ -1469,10 +1469,10 @@ struct Module {
     /// For members re-exported via `@forward`, the module they actually live
     /// in (the variable entry also carries the ORIGINAL name): reads, writes
     /// and calls route there so the defining module's environment is live.
-    var_origins: HashMap<String, (Rc<Module>, String)>,
+    var_origins: HashMap<String, VarOrigin>,
     /// Write-through targets, including forwarded variables shadowed by a
     /// local binding. `None` uses `var_origins` for both reads and writes.
-    var_write_origins: Option<HashMap<String, (Rc<Module>, String)>>,
+    var_write_origins: Option<HashMap<String, VarOrigin>>,
     fn_origins: HashMap<String, Rc<Module>>,
     mixin_origins: HashMap<String, Rc<Module>>,
     /// The identity of the original explicit configuration this module was
@@ -1531,8 +1531,8 @@ impl Module {
     /// responsibility to exclude.
     fn var(&self, name: &str) -> Option<Value> {
         // A forwarded member reads live from its defining module.
-        if let Some((m, oname)) = self.var_origin(name) {
-            return m.var(&oname);
+        if let Some(origin) = self.var_origin(name) {
+            return origin.module.var(&origin.name);
         }
         let vars = self.vars.borrow();
         if let Some(v) = vars.get(name) {
@@ -1565,9 +1565,9 @@ impl Module {
     }
     /// The defining module (and original variable name) of a forwarded
     /// variable, dash/underscore-insensitively.
-    fn var_origin(&self, name: &str) -> Option<(Rc<Module>, String)> {
-        if let Some((m, o)) = self.var_origins.get(name) {
-            return Some((Rc::clone(m), o.clone()));
+    fn var_origin(&self, name: &str) -> Option<&VarOrigin> {
+        if let Some(origin) = self.var_origins.get(name) {
+            return Some(origin);
         }
         let norm = normalize_var_name(name);
         // As in [`Self::var`]: with canonical keys the scan is one lookup.
@@ -1575,36 +1575,33 @@ impl Module {
             if norm == name {
                 return None;
             }
-            return self
-                .var_origins
-                .get(norm.as_ref())
-                .map(|(m, o)| (Rc::clone(m), o.clone()));
+            return self.var_origins.get(norm.as_ref());
         }
         self.var_origins
             .iter()
             .find(|(k, _)| normalize_var_name(k) == norm)
-            .map(|(_, (m, o))| (Rc::clone(m), o.clone()))
+            .map(|(_, origin)| origin)
     }
     /// The write-through target of a forwarded variable (kept even when
     /// shadowed by the module's own same-named variable).
-    fn var_write_origin(&self, name: &str) -> Option<(Rc<Module>, String)> {
+    fn var_write_origin(&self, name: &str) -> Option<&VarOrigin> {
         let Some(origins) = &self.var_write_origins else {
             return self.var_origin(name);
         };
-        if let Some((m, o)) = origins.get(name) {
-            return Some((Rc::clone(m), o.clone()));
+        if let Some(origin) = origins.get(name) {
+            return Some(origin);
         }
         let norm = normalize_var_name(name);
         if self.write_origins_canonical {
             if norm == name {
                 return None;
             }
-            return origins.get(norm.as_ref()).map(|(m, o)| (Rc::clone(m), o.clone()));
+            return origins.get(norm.as_ref());
         }
         origins
             .iter()
             .find(|(k, _)| normalize_var_name(k) == norm)
-            .map(|(_, (m, o))| (Rc::clone(m), o.clone()))
+            .map(|(_, origin)| origin)
     }
     /// The defining module of a forwarded function/mixin.
     fn fn_origin(&self, name: &str) -> Option<Rc<Module>> {
@@ -1721,20 +1718,26 @@ struct SavedModuleEnv {
     write_back: Option<Rc<Module>>,
 }
 
+/// Live binding of a forwarded variable, including its name before any prefix.
+#[derive(Clone)]
+struct VarOrigin {
+    module: Rc<Module>,
+    name: Rc<str>,
+}
+
 /// Members a module re-exports via `@forward`, accumulated while it evaluates.
 #[derive(Default)]
 struct Forwarded {
-    vars: HashMap<String, Value>,
+    /// Legacy imports consume the value captured at the last forward. Module
+    /// members also retain their origin for subsequent live reads and writes.
+    vars: HashMap<String, (Value, VarOrigin)>,
     /// Definition spans for `vars`, keyed identically (source-map only): a
     /// forwarded variable keeps pointing at the `$x: <value>` that defined it
     /// in its home module.
     var_spans: HashMap<String, VarSpan>,
     functions: HashMap<String, Rc<UserCallable>>,
     mixins: HashMap<String, Rc<UserCallable>>,
-    /// The module each re-exported member actually lives in (with the
-    /// member's ORIGINAL name for variables), so calls/assignments through
-    /// the forward run against the defining module's environment.
-    var_origins: HashMap<String, (Rc<Module>, String)>,
+    /// The modules in whose environments forwarded callables execute.
     fn_origins: HashMap<String, Rc<Module>>,
     mixin_origins: HashMap<String, Rc<Module>>,
     /// Built-in `sass:*` modules re-exported via `@forward "sass:x"`.
@@ -4517,7 +4520,7 @@ impl<'a> Evaluator<'a> {
                                 }
                                 if let Some(g) = self.scopes.first() {
                                     let mut g = g.borrow_mut();
-                                    for (k, val) in imported_fwd.vars {
+                                    for (k, (val, origin)) in imported_fwd.vars {
                                         // The forwarded module's assignments
                                         // behave as if written at the import:
                                         // they overwrite an existing
@@ -4530,11 +4533,7 @@ impl<'a> Evaluator<'a> {
                                         // intervening assignment, while a
                                         // forward from a DIFFERENT module
                                         // overrides it (sass/dart-sass#888).
-                                        let src_ptr = imported_fwd
-                                            .var_origins
-                                            .get(&k)
-                                            .map(|(module, _)| Rc::as_ptr(module) as usize)
-                                            .unwrap_or(0);
+                                        let src_ptr = Rc::as_ptr(&origin.module) as usize;
                                         match self.forwarded_globals.get(&k) {
                                             Some(prev) if *prev == src_ptr => {
                                                 g.entry(k).or_insert(val);
@@ -4556,7 +4555,7 @@ impl<'a> Evaluator<'a> {
                                 // rule (they pop with it, like dart).
                                 if let Some(s) = self.scopes.last() {
                                     let mut s = s.borrow_mut();
-                                    for (k, val) in imported_fwd.vars {
+                                    for (k, (val, _)) in imported_fwd.vars {
                                         s.insert(k, val);
                                     }
                                 }

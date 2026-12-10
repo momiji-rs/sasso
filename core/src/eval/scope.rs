@@ -67,8 +67,9 @@ impl<'a> Evaluator<'a> {
         let module = self.used_user_modules.get(ns)?;
         let (target, orig) = module
             .var_origin(name)
-            .unwrap_or_else(|| (Rc::clone(module), name.to_string()));
-        let sp = target.var_spans.borrow().get(&orig).copied();
+            .map(|origin| (&origin.module, origin.name.as_ref()))
+            .unwrap_or((module, name));
+        let sp = target.var_spans.borrow().get(orig).copied();
         sp
     }
 
@@ -485,12 +486,12 @@ impl<'a> Evaluator<'a> {
         // A forwarded variable writes through to its defining module (under
         // its ORIGINAL name), so the module's own functions see the new value.
         let (target, name) = match module.var_write_origin(&v.name) {
-            Some((m, o)) => (m, o),
-            None => (Rc::clone(&module), v.name.clone()),
+            Some(origin) => (&origin.module, origin.name.as_ref()),
+            None => (&module, v.name.as_str()),
         };
         // One lookup feeds both the existence check and the `!default` guard
         // (`Module::var` clones the value, so don't call it twice).
-        let existing = target.var(&name);
+        let existing = target.var(name);
         if existing.is_none() {
             return Err(Error::unpositioned("Undefined variable."));
         }
@@ -501,9 +502,9 @@ impl<'a> Evaluator<'a> {
         }
         let val = self.eval_expr(&v.value)?.without_slash();
         let span = self.expression_node(&v.value, v.value_pos);
-        target.vars.borrow_mut().insert(name.clone(), val);
+        target.vars.borrow_mut().insert(name.to_owned(), val);
         if self.options.source_map {
-            target.var_spans.borrow_mut().insert(name, span);
+            target.var_spans.borrow_mut().insert(name.to_owned(), span);
         }
         Ok(())
     }

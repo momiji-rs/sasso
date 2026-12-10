@@ -1653,7 +1653,7 @@ impl<'a> Evaluator<'a> {
         let star_user_modules = std::mem::take(&mut self.star_user_modules);
         let used_builtin_modules = std::mem::take(&mut self.used_modules);
         let star_builtin_modules = std::mem::take(&mut self.star_modules);
-        let mut forwarded = std::mem::take(&mut self.forwarded);
+        let forwarded = std::mem::take(&mut self.forwarded);
         // Config keys this module actually consumed (via a `!default` declaration
         // or by passing them through a `@forward ... with`).
         let consumed = std::mem::take(&mut self.consumed_config);
@@ -1691,39 +1691,39 @@ impl<'a> Evaluator<'a> {
         // Merge `@forward`ed members (lower precedence than the module's own).
         // A member the module did NOT shadow keeps its origin binding, so
         // reads/writes/calls route to the defining module.
-        // With no local variables, every forwarded name reads and writes the
-        // same binding. Canonical keys also have a unique dashed lookup, so
-        // reusing the table preserves the existing alias lookup order.
-        let write_origins_canonical = forwarded.var_origins.keys().all(|k| !k.contains('_'));
-        let (mut var_origins, var_write_origins) =
-            if vars_scope.borrow().is_empty() && write_origins_canonical {
-                (std::mem::take(&mut forwarded.var_origins), None)
-            } else {
-                // A local variable can shadow a read while writes still go upstream.
-                // Build the write table in its original iteration order: a lookup
-                // through a non-canonical spelling can fall back to a linear scan.
-                let write_origins = forwarded
-                    .var_origins
+        let write_origins_canonical = forwarded.vars.keys().all(|k| !k.contains('_'));
+        let share_origins = vars_scope.borrow().is_empty() && write_origins_canonical;
+        let mut var_origins = HashMap::default();
+        let var_write_origins = if share_origins {
+            // Every forwarded name reads and writes the same binding. Canonical
+            // names resolve by hash lookup, so the table can be sized up front.
+            var_origins.reserve(forwarded.vars.len());
+            None
+        } else {
+            // A local variable can shadow a read while writes still go upstream.
+            // Preserve the original iteration order for noncanonical aliases.
+            Some(
+                forwarded
+                    .vars
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                (HashMap::default(), Some(write_origins))
-            };
+                    .map(|(k, (_, origin))| (k.clone(), origin.clone()))
+                    .collect(),
+            )
+        };
         let mut fn_origins: HashMap<String, Rc<Module>> = HashMap::default();
         let mut mixin_origins: HashMap<String, Rc<Module>> = HashMap::default();
         {
             let mut vars = vars_scope.borrow_mut();
             let mut spans = var_spans_scope.borrow_mut();
-            for (k, v) in forwarded.vars {
+            // Reinsert the snapshots in their original traversal order. A later
+            // forward can expose this table's order in its first conflict error.
+            for (k, (value, origin)) in forwarded.vars {
                 if let std::collections::hash_map::Entry::Vacant(e) = vars.entry(k.clone()) {
-                    e.insert(v);
-                    // Carry the forwarded definition span alongside the value.
+                    e.insert(value);
                     if let Some(sp) = forwarded.var_spans.get(&k) {
                         spans.insert(k.clone(), *sp);
                     }
-                    if let Some(o) = forwarded.var_origins.get(&k) {
-                        var_origins.insert(k, (Rc::clone(&o.0), o.1.clone()));
-                    }
+                    var_origins.insert(k, origin);
                 }
             }
         }
@@ -1989,30 +1989,54 @@ impl<'a> Evaluator<'a> {
         // With a prefix, `show`/`hide` names match the PREFIXED member name.
         // Private members (by their ORIGINAL name) are never re-exported.
         let pfx = prefix.unwrap_or("");
-        for (name, val) in module.vars.borrow().iter() {
-            let key = format!("{pfx}{name}");
-            if !is_private_member(name) && visible_var(&key) {
-                // The member's true home: follow the module's own origin
-                // entry (a re-forward stays bound to the defining module).
-                let origin = module
-                    .var_origin(name)
-                    .unwrap_or_else(|| (Rc::clone(&module), name.clone()));
-                // Conflict identity is that home module, so two forwards that
-                // both re-export the SAME upstream member don't collide
-                // (distributed configuration trees).
-                if let Some((previous, _)) = self.forwarded.var_origins.get(&key) {
-                    if !Rc::ptr_eq(previous, &origin.0) {
-                        return Err(Error::at(
-                            format!("Two forwarded modules both define a variable named ${key}."),
-                            pos,
-                        ));
-                    }
+        for (name, value) in module.vars.borrow().iter() {
+            if is_private_member(name) {
+                continue;
+            }
+            let key = if pfx.is_empty() {
+                std::borrow::Cow::Borrowed(name.as_str())
+            } else {
+                std::borrow::Cow::Owned(format!("{pfx}{name}"))
+            };
+            if !visible_var(&key) {
+                continue;
+            }
+            let home = module.var_origin(name);
+            let home_module = home.map_or(&module, |origin| &origin.module);
+            let staged = &mut self.forwarded.vars;
+            if let Some((snapshot, previous)) = staged.get_mut(key.as_ref()) {
+                if !Rc::ptr_eq(&previous.module, home_module) {
+                    return Err(Error::at(
+                        format!("Two forwarded modules both define a variable named ${key}."),
+                        pos,
+                    ));
                 }
-                self.forwarded.vars.insert(key.clone(), val.clone());
-                if let Some(sp) = module.var_spans.borrow().get(name) {
-                    self.forwarded.var_spans.insert(key.clone(), *sp);
+                // Another path to the same home refreshes the snapshot. The
+                // home module may have been assigned since the previous forward.
+                *snapshot = value.clone();
+                let home_name = home.map_or(name.as_str(), |origin| origin.name.as_ref());
+                if previous.name.as_ref() != home_name {
+                    previous.name =
+                        home.map_or_else(|| Rc::from(home_name), |origin| Rc::clone(&origin.name));
                 }
-                self.forwarded.var_origins.insert(key, origin);
+                if let Some(span) = module.var_spans.borrow().get(name) {
+                    self.forwarded.var_spans.insert(key.into_owned(), *span);
+                }
+            } else {
+                if let Some(span) = module.var_spans.borrow().get(name) {
+                    self.forwarded.var_spans.insert(key.to_string(), *span);
+                }
+                let origin = home.cloned().unwrap_or_else(|| VarOrigin {
+                    module: Rc::clone(&module),
+                    name: Rc::from(name.as_str()),
+                });
+                let key = key.into_owned();
+                let snapshot = value.clone();
+                // This table is dismantled when the module or import finishes.
+                // Free its old buckets as it grows, keeping the payloads above
+                // in the scoped arena.
+                let _paused = (staged.len() == staged.capacity()).then(crate::arena::pause);
+                staged.insert(key, (snapshot, origin));
             }
         }
         for (name, f) in module.functions.borrow().iter() {
