@@ -58,6 +58,10 @@ const SELECTOR_LISTS: &str = include_str!("../bench/corpus/gate/selector_lists.s
 /// general module path, so that path was benchmarked nowhere (#260).
 const MODULE_CALLS: &str = include_str!("../bench/corpus/gate/module_calls.scss");
 
+/// A 2,048-entry icon-name table of the kind Font Awesome builds. The small
+/// maps in `module_calls` exercise lookup but barely exercise construction.
+const LARGE_MAP_LITERAL: &str = include_str!("../bench/corpus/gate/large_map_literal.scss");
+
 /// A token sheet built from its own `@function`s and `@mixin`s, with five
 /// modules `@use`d. No other corpus defines a `@function`, so a user
 /// callable's per-call work (binding, the environment swap, the call frame)
@@ -212,6 +216,7 @@ fn corpora_still_compile() {
         ("extend_heavy.scss", EXTEND_HEAVY),
         ("selector_lists.scss", SELECTOR_LISTS),
         ("module_calls.scss", MODULE_CALLS),
+        ("large_map_literal.scss", LARGE_MAP_LITERAL),
         ("user_functions.scss", USER_FUNCTIONS),
     ] {
         let css = compile(source, &diagnostics_live(name))
@@ -327,6 +332,19 @@ fn selector_lists_with_url_silent(bencher: Bencher<'_, '_>) {
 #[divan::bench]
 fn module_calls_with_url_silent(bencher: Bencher<'_, '_>) {
     bencher.bench(|| compile(black_box(MODULE_CALLS), &diagnostics_live("module_calls.scss")).unwrap());
+}
+
+/// Measures constructing the literal. The sheet emits just one marker after
+/// confirming the map length and looking up the last key.
+#[divan::bench]
+fn large_map_literal_with_url_silent(bencher: Bencher<'_, '_>) {
+    bencher.bench(|| {
+        compile(
+            black_box(LARGE_MAP_LITERAL),
+            &diagnostics_live("large_map_literal.scss"),
+        )
+        .unwrap()
+    });
 }
 
 /// User `@function`s and `@mixin`s, with the diagnostics live.

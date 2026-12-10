@@ -30,6 +30,9 @@ in CI:
                                  other corpus calls globals, or only
                                  `math.div`, which returns before the general
                                  module path; that path was measured nowhere.
+  gate/large_map_literal.scss    an icon table with thousands of distinct
+                                 string keys and a single output rule, for the
+                                 cost of constructing ordered Sass maps.
   gate/user_functions.scss       a design-token sheet built from its own
                                  `@function`s and `@mixin`s, with five
                                  modules `@use`d. No other corpus defines a
@@ -69,7 +72,7 @@ import json
 import sys
 from pathlib import Path
 
-GENERATOR_VERSION = 6
+GENERATOR_VERSION = 7
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO_ROOT / "bench" / "corpus" / "gate"
 
@@ -761,6 +764,32 @@ def extend_modules() -> dict[str, str]:
     return files
 
 
+# ----------------------------------------------------------------- corpus 9
+
+LARGE_MAP_ENTRIES = 2048
+
+
+def large_map_literal() -> str:
+    """Construct an icon-name map, then check its size and last entry.
+
+    Emitting just the gate marker keeps output size independent of the
+    number of keys. If map construction drops an entry, the marker disappears.
+    """
+    lines = [HEADER.rstrip("\n"), '@use "sass:list";', '@use "sass:map";', "", "$icons: ("]
+    for i in range(1, LARGE_MAP_ENTRIES + 1):
+        lines.append(f'  "icon-{i}": {i},')
+    lines.extend([
+        ");",
+        "",
+        f'@if list.length($icons) == {LARGE_MAP_ENTRIES} and '
+        f'map.get($icons, "icon-{LARGE_MAP_ENTRIES}") == {LARGE_MAP_ENTRIES} {{',
+        f"  {MARKER} {{ --generated: true; }}",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------- main
 
 
@@ -771,6 +800,7 @@ def build() -> dict[str, str]:
         "extend_heavy.scss": extend_heavy(),
         "selector_lists.scss": selector_lists(),
         "module_calls.scss": module_calls(),
+        "large_map_literal.scss": large_map_literal(),
         "user_functions.scss": user_functions(),
     }
     for rel, text in use_graph().items():

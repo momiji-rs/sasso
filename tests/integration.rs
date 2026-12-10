@@ -61,6 +61,39 @@ fn library_api_omits_trailing_newline() {
     }
 }
 
+/// Large map literals have the same Sass key equality and evaluation order as
+/// small ones. Goldens measured with dart-sass 1.104.1 on 2026-12-10.
+#[test]
+fn large_map_literal_key_equality_and_evaluation_order() {
+    let tokens = (0..32)
+        .map(|i| format!("token-{i}: {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = |tail: &str| {
+        format!("@use \"sass:map\"; @use \"sass:list\"; $key: token-0; $m: (1in: first, {tokens}, {tail});")
+    };
+    for (tail, message) in [
+        (r##""#{$key}": 72"##, "Duplicate key."),
+        ("96px: 72", "Duplicate key."),
+        ("(x: 1, y: 2): 3, (y: 2, x: 1): 4", "Duplicate key."),
+        // The duplicate entry's value is evaluated before the duplicate is reported.
+        (r#""token-0": $missing"#, "Undefined variable."),
+    ] {
+        let err = compile(&source(tail), &Options::default()).unwrap_err();
+        assert_eq!(err.message, message, "{tail}");
+    }
+
+    let mut input = source(r#""red": 72, red: 73, token-32: 74"#);
+    input.push_str(
+        r#"a { count: list.length(map.keys($m)); first: list.nth(map.keys($m), 1);
+              last: list.nth(map.keys($m), -1); values: map.get($m, "red") map.get($m, red) map.get($m, "token-0"); }"#,
+    );
+    assert_eq!(
+        css(&input),
+        "a {\n  count: 36;\n  first: 1in;\n  last: token-32;\n  values: 72 73 0;\n}\n"
+    );
+}
+
 /// An in-memory importer for `@import` tests.
 struct MemImporter(HashMap<String, String>);
 

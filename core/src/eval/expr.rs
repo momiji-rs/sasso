@@ -301,19 +301,29 @@ impl<'a> Evaluator<'a> {
                 }))
             }
             Expr::Map(entries) => {
-                let mut map = Map {
-                    entries: std::rc::Rc::new(Vec::new()),
-                };
+                // Keep small literals on the linear path. On the 2026-12-10
+                // design-token benchmark, indexing string keys already paid
+                // off at 32 entries. Sass string equality compares only text,
+                // including across quoted and unquoted spellings. Other keys
+                // can have fuzzy or cross-type equality and need `sass_eq`.
+                const STRING_INDEX_THRESHOLD: usize = 32;
+                let mut resolved: Vec<(Value, Value)> = Vec::with_capacity(entries.len());
+                let mut string_keys = crate::fxhash::FxHashSet::default();
                 for (k, v) in entries {
                     let key = self.eval_expr(k)?.without_slash();
                     let val = self.eval_expr(v)?;
-                    // A duplicate literal key is an error in dart-sass.
-                    if map.get(&key).is_some() {
+                    let duplicate = match &key {
+                        Value::Str(s) if entries.len() >= STRING_INDEX_THRESHOLD => {
+                            !string_keys.insert(Rc::clone(&s.text))
+                        }
+                        _ => resolved.iter().any(|(existing, _)| existing.sass_eq(&key)),
+                    };
+                    if duplicate {
                         return Err(Error::unpositioned("Duplicate key."));
                     }
-                    map.insert(key, val);
+                    resolved.push((key, val));
                 }
-                Ok(Value::Map(map))
+                Ok(Value::Map(Map::new(resolved)))
             }
             Expr::Unary { op, operand } => {
                 let v = self.eval_expr(operand)?.without_slash();

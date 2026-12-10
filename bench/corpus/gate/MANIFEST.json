@@ -133,6 +133,10 @@
       "bytes": 650,
       "sha256": "8f7ba6096bd5a5b1"
     },
+    "large_map_literal.scss": {
+      "bytes": 41103,
+      "sha256": "9da6c1233ea1670f"
+    },
     "legacy_deprecations.scss": {
       "bytes": 758,
       "sha256": "59840c35d807da91"
@@ -379,5 +383,5 @@
     }
   },
   "generator": "bench/scripts/gen_gate_corpora.py",
-  "generatorVersion": 6
+  "generatorVersion": 7
 }

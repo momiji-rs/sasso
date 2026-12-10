@@ -11,6 +11,13 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+### Performance
+
+- Large map literals with string keys compile faster. The evaluator indexes
+  the key text while building the map, preserving insertion order and Sass's
+  duplicate-key diagnostics. On Linux/x86-64, compiling Font Awesome fell
+  from 13.2 to 4.3 ms. A new CodSpeed case builds a 2,048-entry icon map.
+
 ## [0.22.2] - 2026-12-10
 
 _Fixes private placeholder `@extend` inside modules loaded with `meta.load-css`._
