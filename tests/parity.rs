@@ -11629,6 +11629,98 @@ fn load_css_and_import_copy_edge_cases() {
     );
     assert!(compile("@use \"empty_outer\";\n.m { @extend %-empty; }\n", &opts).is_err());
 
+    // 5. Cached module reuse under different @media, outside @media, and with module-local @media.
+    w(
+        "_reused_media_left.scss",
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"empty_priv\");\n}\n",
+    );
+    // Reuse under @media print succeeds (no inherited `screen` context).
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@use \"reused_media_left\";\n@media print {\n  @include meta.load-css(\"empty_priv\");\n  .m { @extend %-empty; }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    // Reuse at root extended inside @media screen still catches the cross-media error.
+    let err_reused_root = compile(
+        "@use \"sass:meta\";\n@use \"reused_media_left\";\n@include meta.load-css(\"empty_priv\");\n@media screen {\n  .m { @extend %-empty; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_reused_root.contains("You may not @extend selectors across media queries."));
+    // Non-empty self-extending module reused across @media screen and root.
+    w("_part_self.scss", "%-p { color: red; }\n.a { @extend %-p; }\n");
+    w(
+        "_part_self_left.scss",
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_self\");\n}\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@use \"part_self_left\";\n@include meta.load-css(\"part_self\");\n",
+            &opts
+        )
+        .unwrap(),
+        "@media screen {\n  .a {\n    color: red;\n  }\n}\n.a {\n  color: red;\n}"
+    );
+    // Module-local @media combined with copy-site @media.
+    w(
+        "_part_local_media.scss",
+        "@media (min-width: 1px) {\n  %-p {}\n}\n",
+    );
+    w(
+        "_part_local_media_left.scss",
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_local_media\");\n}\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@use \"part_local_media_left\";\n@include meta.load-css(\"part_local_media\");\n@media (min-width: 1px) {\n  .m { @extend %-p; }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    w(
+        "_part_local_self.scss",
+        "@media (min-width: 1px) {\n  %-p {}\n  .a { @extend %-p; }\n}\n",
+    );
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_local_self\");\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    let err_combined_mismatch = compile(
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_local_self\");\n  .m { @extend %-p; }\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_combined_mismatch.contains("You may not @extend selectors across media queries."));
+    assert_eq!(
+        compile(
+            "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_local_self\");\n  @media (min-width: 1px) {\n    .m { @extend %-p; }\n  }\n}\n",
+            &opts
+        )
+        .unwrap(),
+        ""
+    );
+    w(
+        "_part_internal_cross.scss",
+        "%-p {}\n@media screen {\n  .a { @extend %-p; }\n}\n",
+    );
+    let err_internal_cross = compile(
+        "@use \"sass:meta\";\n@media screen {\n  @include meta.load-css(\"part_internal_cross\");\n}\n",
+        &opts,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err_internal_cross.contains("You may not @extend selectors across media queries."));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

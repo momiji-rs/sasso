@@ -279,6 +279,7 @@ impl<'a> Evaluator<'a> {
             }
             seen
         };
+        let mut copy_subtrees: Vec<crate::fxhash::FxHashSet<String>> = Vec::with_capacity(copies.len());
         for copy in copies.iter() {
             let allowed = subtree_members(&copy.subtree_roots);
             for (origin, set) in raw_cache.iter_mut() {
@@ -286,13 +287,17 @@ impl<'a> Evaluator<'a> {
                     set.insert(copy.copy_key.clone());
                 }
             }
+            copy_subtrees.push(allowed);
         }
         // An origin NOT reachable from the root tree (it was only ever
         // pulled in through `meta.load-css`) exists solely inside the
         // clones: its extensions apply to copy scopes only, never to the
         // main tree's module scopes (dart: such a module's extension store
-        // never joins the root `_combineCss`).
-        if !copies.is_empty() {
+        // never joins the root `_combineCss`). Keep the pre-retain closures
+        // for `first_media_error` so module-internal extensions from load-css
+        // subtrees still validate against their own module-local `sites`.
+        let media_closures = if !copies.is_empty() {
+            let snap = raw_cache.clone();
             let copy_keys: crate::fxhash::FxHashSet<&str> =
                 copies.iter().map(|c| c.copy_key.as_str()).collect();
             let main_reach = bfs("");
@@ -301,7 +306,10 @@ impl<'a> Evaluator<'a> {
                     set.retain(|s| copy_keys.contains(s.as_str()));
                 }
             }
-        }
+            Some(snap)
+        } else {
+            None
+        };
         let private_scopes: HashMap<String, Vec<String>> = copies
             .iter()
             .map(|c| (c.copy_key.clone(), c.private_origins.clone()))
@@ -368,18 +376,56 @@ impl<'a> Evaluator<'a> {
                 .map(TargetSite::site)
                 .chain(self.empty_rules.iter().map(EmptyRule::site))
                 .collect();
+            struct ReplayedSite {
+                orig_idx: usize,
+                copy_idx: usize,
+                media: Option<String>,
+                media_span: Option<super::SourceSpan>,
+                extend_base: usize,
+            }
+            let mut replayed: Vec<ReplayedSite> = Vec::new();
             if !copies.is_empty() {
                 let base_count = sites.len();
-                for copy in copies.iter() {
-                    for i in 0..base_count {
-                        if sites[i].module() == copy.source_module {
-                            let (media, media_span) = match sites[i].media() {
-                                Some(m) => (Some(m), sites[i].media_span()),
-                                None => (copy.media.as_deref(), copy.media_span),
-                            };
-                            sites.push(sites[i].in_copy(&copy.copy_key, media, media_span, copy.extend_base));
-                        }
+                for (copy_idx, copy) in copies.iter().enumerate() {
+                    if copy.media_unreachable {
+                        continue;
                     }
+                    for (orig_idx, orig) in sites[..base_count].iter().enumerate() {
+                        if orig.module() != copy.source_module {
+                            continue;
+                        }
+                        let orig_queries = orig.media_queries();
+                        let eff_media = if orig_queries.is_empty() {
+                            copy.media.clone()
+                        } else if copy.media_queries.is_empty() {
+                            orig.media().map(str::to_string)
+                        } else {
+                            match merge_media_query_lists(&copy.media_queries, orig_queries) {
+                                Some(m) if m.is_empty() => continue,
+                                Some(m) => Some(media_context_key(&m, self.compressed())),
+                                None => orig.media().map(str::to_string),
+                            }
+                        };
+                        let media_span = orig.media_span().or(copy.media_span);
+                        replayed.push(ReplayedSite {
+                            orig_idx,
+                            copy_idx,
+                            media: eff_media,
+                            media_span,
+                            extend_base: copy.extend_base,
+                        });
+                    }
+                }
+                for r in &replayed {
+                    let copy = &copies[r.copy_idx];
+                    let site = sites[r.orig_idx].in_copy(
+                        &copy.copy_key,
+                        r.media.as_deref(),
+                        r.media_span,
+                        r.extend_base,
+                        Some(&copy_subtrees[r.copy_idx]),
+                    );
+                    sites.push(site);
                 }
             }
             let locate = |lines: &SrcLines, selectors: &[String], target: &crate::selector::Simple| {
@@ -409,7 +455,7 @@ impl<'a> Evaluator<'a> {
                 &extensions,
                 out,
                 &sites,
-                &closures,
+                media_closures.as_ref().unwrap_or(&closures),
                 &private_scopes,
                 &self.media_context_aliases,
                 &self.media_node_spans,
@@ -833,28 +879,44 @@ impl<'a> Evaluator<'a> {
         let n = self.copy_counter.get() + 1;
         self.copy_counter.set(n);
         let caller = self.current_module.clone();
-        let (source_module, mut private_origins, prev_media, prev_media_span) = {
+        let (source_module, mut private_origins, prev_queries, prev_media_span, prev_unreachable) = {
             let copies = self.load_css_copies.borrow();
             if let Some(prev) = copies.iter().find(|c| c.copy_key == cloned_from) {
                 (
                     prev.source_module.clone(),
                     prev.private_origins.clone(),
-                    prev.media.clone(),
+                    prev.media_queries.clone(),
                     prev.media_span,
+                    prev.media_unreachable,
                 )
             } else {
-                (cloned_from.to_string(), vec![cloned_from.to_string()], None, None)
+                (
+                    cloned_from.to_string(),
+                    vec![cloned_from.to_string()],
+                    Vec::new(),
+                    None,
+                    false,
+                )
             }
         };
         if !private_origins.iter().any(|o| o == &caller) {
             private_origins.push(caller.clone());
         }
-        let caller_media = self.media_context();
         let caller_media_span = self.media_queries.last().and_then(|q| q.span);
-        let (media, media_span) = match prev_media {
-            Some(m) => (Some(m), prev_media_span.or(caller_media_span)),
-            None => (caller_media, caller_media_span),
+        let (media_queries, media_span, media_unreachable) = if prev_unreachable {
+            (Vec::new(), None, true)
+        } else if prev_queries.is_empty() {
+            (self.media_queries.clone(), caller_media_span, false)
+        } else if self.media_queries.is_empty() {
+            (prev_queries, prev_media_span, false)
+        } else {
+            match merge_media_query_lists(&self.media_queries, &prev_queries) {
+                Some(m) if m.is_empty() => (Vec::new(), None, true),
+                Some(m) => (m, prev_media_span.or(caller_media_span), false),
+                None => (prev_queries, prev_media_span.or(caller_media_span), false),
+            }
         };
+        let media = (!media_queries.is_empty()).then(|| media_context_key(&media_queries, self.compressed()));
         let tag = if is_import { "#import" } else { "#copy" };
         let copy_key = format!("{source_module}{tag}{n}");
         self.module_deps
@@ -871,7 +933,9 @@ impl<'a> Evaluator<'a> {
             subtree_roots: vec![subtree_root.to_string()],
             private_origins,
             media,
+            media_queries,
             media_span,
+            media_unreachable,
             extend_base: self.extends.len(),
         });
         (copy_key, idx)
@@ -985,12 +1049,12 @@ impl<'a> Evaluator<'a> {
         for d in deps {
             self.walk_subtree(&d, subtree_root, is_import, visited, reused, out);
         }
-        let css = self.module_cache.borrow().get(key).map(|m| m.css.clone());
-        if let Some(css) = css {
+        let module = self.module_cache.borrow().get(key).cloned();
+        if let Some(module) = module {
             let mut created = Vec::new();
             let mut recloned_sources = crate::fxhash::FxHashSet::default();
             let mut own_nodes = self.reclone_nodes(
-                &css,
+                &module.css,
                 subtree_root,
                 is_import,
                 true,
@@ -1514,6 +1578,10 @@ impl<'a> Evaluator<'a> {
         let saved_selector = self.current_selector.take();
         let saved_module = std::mem::replace(&mut self.current_module, key.to_string());
         let saved_import_clone = self.import_clone.take();
+        let saved_media_queries = std::mem::take(&mut self.media_queries);
+        let saved_media_hoist = std::mem::take(&mut self.media_hoist);
+        let saved_at_rule_ctx = std::mem::take(&mut self.at_rule_ctx);
+        let saved_at_root_hoist = std::mem::take(&mut self.at_root_hoist);
         self.loading.push(key.to_string());
 
         // A `$var: ... !global` anywhere in the module — even in a branch that
@@ -1598,6 +1666,10 @@ impl<'a> Evaluator<'a> {
         self.current_selector = saved_selector;
         self.current_module = saved_module;
         self.import_clone = saved_import_clone;
+        self.media_queries = saved_media_queries;
+        self.media_hoist = saved_media_hoist;
+        self.at_rule_ctx = saved_at_rule_ctx;
+        self.at_root_hoist = saved_at_root_hoist;
         self.current_file_dir = saved_dir;
         self.current_canonical = saved_canonical;
         self.current_url = saved_url;

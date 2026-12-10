@@ -489,7 +489,7 @@ impl OutNode {
 /// A media query resolved to its final string components, ready to serialize
 /// and to merge with nested queries (dart-sass `CssMediaQuery`).
 #[derive(Clone)]
-struct ResolvedQuery {
+pub(super) struct ResolvedQuery {
     /// `not`/`only`, already lowercased; `None` for a condition-only query.
     modifier: Option<String>,
     /// The media type (e.g. `screen`); `None` for a condition-only query.
@@ -1828,8 +1828,12 @@ pub(super) struct LoadCssCopy {
     /// Effective `@media` context at the call site where this copy was spliced
     /// (inheriting an outer copy's media when re-cloning an embedded copy).
     pub(super) media: Option<String>,
+    /// Merged query list backing [`Self::media`], for combining with module-local `@media`.
+    pub(super) media_queries: Vec<ResolvedQuery>,
     /// Diagnostic span of the enclosing `@media` query, if any.
     pub(super) media_span: Option<SourceSpan>,
+    /// True when combining nested `@media` contexts produced an empty (unreachable) query list.
+    pub(super) media_unreachable: bool,
     /// `extends.len()` when this copy was spliced into the caller.
     pub(super) extend_base: usize,
 }
@@ -1871,6 +1875,8 @@ struct TargetSite {
     selector: String,
     /// As [`PendingExtend::media`].
     media: Option<String>,
+    /// Module-local `@media` queries active when this target registered.
+    media_queries: Vec<ResolvedQuery>,
     /// As [`OutNode::Rule`]'s `extend_base`.
     extend_base: usize,
 }
@@ -1884,6 +1890,7 @@ struct EmptyRule {
     module: String,
     selectors: Rc<Vec<String>>,
     media: Option<String>,
+    media_queries: Vec<ResolvedQuery>,
     extend_base: usize,
     /// The rule's own position, as an emitted rule's `lines`.
     lines: SrcLines,
@@ -3690,6 +3697,7 @@ impl<'a> Evaluator<'a> {
             module: self.current_module.clone(),
             selectors: Rc::clone(current),
             media: self.media_context(),
+            media_queries: self.media_queries.clone(),
             extend_base,
             lines,
             media_span: self.media_queries.last().and_then(|q| q.span),
@@ -3718,6 +3726,7 @@ impl<'a> Evaluator<'a> {
             module: self.current_module.clone(),
             selector: selector.to_string(),
             media: self.media_context(),
+            media_queries: self.media_queries.clone(),
             extend_base: self.extends.len(),
         };
         if bogus {
@@ -7316,9 +7325,12 @@ fn first_media_error(
     };
     for site in sites {
         let context = site.media;
+        let allowed = |r: &ExtendReach<'_>| {
+            r.sees(site.module) && !site.skip_origins.is_some_and(|skip| skip.contains(r.origin))
+        };
         if !groups
             .iter()
-            .any(|g| g.reach.sees(site.module) && g.may_conflict(context))
+            .any(|g| allowed(&g.reach) && g.may_conflict(context))
             || !site.selectors.iter().any(|s| needles.may_contain(s))
         {
             continue;
@@ -7331,7 +7343,7 @@ fn first_media_error(
             selectors: site.selectors,
             media_span: site.media_span,
         };
-        across(&|r| r.sees(site.module), &candidate);
+        across(&allowed, &candidate);
     }
     let walk = MediaWalk {
         groups: &groups,
@@ -7386,10 +7398,14 @@ pub(super) struct SiteRef<'a> {
     module: &'a str,
     selectors: &'a [String],
     media: Option<&'a str>,
+    media_queries: &'a [ResolvedQuery],
     extend_base: usize,
     /// The rule's position and media-context span, as [`Candidate`].
     lines: Option<&'a SrcLines>,
     media_span: Option<SourceSpan>,
+    /// Origins inside the copied subtree that already validated against the
+    /// module-local site and should not be re-checked against the outer copy media.
+    skip_origins: Option<&'a crate::fxhash::FxHashSet<String>>,
 }
 
 impl<'a> SiteRef<'a> {
@@ -7409,6 +7425,10 @@ impl<'a> SiteRef<'a> {
         self.media
     }
 
+    pub(super) fn media_queries(&self) -> &'a [ResolvedQuery] {
+        self.media_queries
+    }
+
     pub(super) fn media_span(&self) -> Option<SourceSpan> {
         self.media_span
     }
@@ -7421,14 +7441,17 @@ impl<'a> SiteRef<'a> {
         media: Option<&'a str>,
         media_span: Option<SourceSpan>,
         extend_base: usize,
+        skip_origins: Option<&'a crate::fxhash::FxHashSet<String>>,
     ) -> SiteRef<'a> {
         SiteRef {
             module: copy_key,
             selectors: self.selectors,
             media,
+            media_queries: &[],
             extend_base,
             lines: self.lines,
             media_span,
+            skip_origins,
         }
     }
 }
@@ -7439,9 +7462,11 @@ impl TargetSite {
             module: &self.module,
             selectors: std::slice::from_ref(&self.selector),
             media: self.media.as_deref(),
+            media_queries: &self.media_queries,
             extend_base: self.extend_base,
             lines: None,
             media_span: None,
+            skip_origins: None,
         }
     }
 }
@@ -7452,9 +7477,11 @@ impl EmptyRule {
             module: &self.module,
             selectors: &self.selectors,
             media: self.media.as_deref(),
+            media_queries: &self.media_queries,
             extend_base: self.extend_base,
             lines: Some(&self.lines),
             media_span: self.media_span,
+            skip_origins: None,
         }
     }
 }
