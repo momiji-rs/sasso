@@ -698,8 +698,8 @@ impl<'a> Evaluator<'a> {
 
     /// Install a saved environment snapshot, returning the displaced one to
     /// restore afterwards.
-    pub(super) fn install_env(&mut self, env: SavedModuleEnv) -> SavedModuleEnv {
-        SavedModuleEnv {
+    pub(super) fn install_env(&mut self, env: ContentEnv) -> ContentEnv {
+        ContentEnv {
             scopes: std::mem::replace(&mut self.scopes, env.scopes),
             var_spans: std::mem::replace(&mut self.var_spans, env.var_spans),
             scope_semi_global: std::mem::replace(&mut self.scope_semi_global, env.scope_semi_global),
@@ -709,18 +709,17 @@ impl<'a> Evaluator<'a> {
             star_modules: std::mem::replace(&mut self.star_modules, env.star_modules),
             used_user_modules: std::mem::replace(&mut self.used_user_modules, env.used_user_modules),
             star_user_modules: std::mem::replace(&mut self.star_user_modules, env.star_user_modules),
-            write_back: None,
         }
     }
 
     /// Clone the current per-module environment (for capturing a content block's
     /// call-site closure).
-    pub(super) fn snapshot_env(&mut self) -> SavedModuleEnv {
+    pub(super) fn snapshot_env(&mut self) -> ContentEnv {
         // Like a callable's closure, the snapshot SHARES its frames with the
         // chain it was taken from, so they have to exist first.
         materialize_fn_frames(&mut self.functions);
         materialize_fn_frames(&mut self.mixins);
-        SavedModuleEnv {
+        ContentEnv {
             scopes: self.scopes.clone(),
             var_spans: self.var_spans.clone(),
             scope_semi_global: self.scope_semi_global.clone(),
@@ -730,7 +729,6 @@ impl<'a> Evaluator<'a> {
             star_modules: self.star_modules.clone(),
             used_user_modules: self.used_user_modules.clone(),
             star_user_modules: self.star_user_modules.clone(),
-            write_back: None,
         }
     }
 
@@ -1649,10 +1647,6 @@ impl<'a> Evaluator<'a> {
             .next()
             .flatten()
             .unwrap_or_else(new_fn_scope);
-        let used_user_modules = std::mem::take(&mut self.used_user_modules);
-        let star_user_modules = std::mem::take(&mut self.star_user_modules);
-        let used_builtin_modules = std::mem::take(&mut self.used_modules);
-        let star_builtin_modules = std::mem::take(&mut self.star_modules);
         let forwarded = std::mem::take(&mut self.forwarded);
         // Config keys this module actually consumed (via a `!default` declaration
         // or by passing them through a `@forward ... with`).
@@ -1759,10 +1753,6 @@ impl<'a> Evaluator<'a> {
                 var_spans: var_spans_scope,
                 functions,
                 mixins,
-                used_user_modules,
-                star_user_modules,
-                used_builtin_modules,
-                star_builtin_modules,
                 forwarded_builtins: forwarded.builtins,
                 var_origins,
                 var_write_origins,
@@ -2200,59 +2190,6 @@ impl<'a> Evaluator<'a> {
         // the wasm module is always `Posix` by that measure and still has to
         // read `C:\work` on Windows node. See `pathstyle::style_for`.
         crate::pathstyle::pretty_name(crate::pathstyle::style_for(cwd, key), key, cwd)
-    }
-
-    /// Install `module`'s environment for a cross-module member invocation,
-    /// returning the previous environment to restore with [`leave_module`].
-    pub(super) fn enter_module(&mut self, module: &Rc<Module>) -> SavedModuleEnv {
-        // The module's global scope is SHARED (the same Rc its callables
-        // captured), so writes inside the module are immediately visible to
-        // its closures and to later cross-module reads.
-        let module_scope = std::rc::Rc::clone(&module.vars);
-        let module_spans = if self.options.source_map {
-            vec![std::rc::Rc::clone(&module.var_spans)]
-        } else {
-            Vec::new()
-        };
-        SavedModuleEnv {
-            scopes: std::mem::replace(&mut self.scopes, vec![module_scope]),
-            var_spans: std::mem::replace(&mut self.var_spans, module_spans),
-            scope_semi_global: std::mem::replace(&mut self.scope_semi_global, vec![true]),
-            functions: std::mem::replace(
-                &mut self.functions,
-                vec![Some(std::rc::Rc::clone(&module.functions))],
-            ),
-            mixins: std::mem::replace(&mut self.mixins, vec![Some(std::rc::Rc::clone(&module.mixins))]),
-            used_modules: std::mem::replace(&mut self.used_modules, module.used_builtin_modules.clone()),
-            star_modules: std::mem::replace(&mut self.star_modules, module.star_builtin_modules.clone()),
-            used_user_modules: std::mem::replace(
-                &mut self.used_user_modules,
-                module.used_user_modules.clone(),
-            ),
-            star_user_modules: std::mem::replace(
-                &mut self.star_user_modules,
-                module.star_user_modules.clone(),
-            ),
-            write_back: Some(Rc::clone(module)),
-        }
-    }
-
-    /// Restore the environment captured by [`enter_module`]. If the saved env
-    /// recorded a module, its (possibly mutated) global scope is written back so
-    /// a `!global` assignment inside the module persists.
-    pub(super) fn leave_module(&mut self, saved: SavedModuleEnv) {
-        // The module scope is shared by Rc; writes already land in
-        // module.vars without an explicit copy-back.
-        let _ = &saved.write_back;
-        self.scopes = saved.scopes;
-        self.var_spans = saved.var_spans;
-        self.scope_semi_global = saved.scope_semi_global;
-        self.functions = saved.functions;
-        self.mixins = saved.mixins;
-        self.used_modules = saved.used_modules;
-        self.star_modules = saved.star_modules;
-        self.used_user_modules = saved.used_user_modules;
-        self.star_user_modules = saved.star_user_modules;
     }
 
     /// Resolve a namespaced module variable `ns.$name`. Resolves a user module

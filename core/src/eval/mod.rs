@@ -1456,13 +1456,6 @@ struct Module {
     /// each other (and forwarded members merged after evaluation).
     functions: FnScope,
     mixins: FnScope,
-    /// Namespaced user modules this module `@use`d (for transitive `ns.fn()`
-    /// calls evaluated inside this module's own functions/mixins).
-    used_user_modules: Rc<HashMap<String, Rc<Module>>>,
-    star_user_modules: Rc<Vec<Rc<Module>>>,
-    /// Built-in modules this module `@use`d, by namespace, and unprefixed.
-    used_builtin_modules: Rc<HashMap<String, &'static str>>,
-    star_builtin_modules: Rc<Vec<&'static str>>,
     /// Built-in `sass:*` modules re-exported via `@forward`. A `ns.member` that
     /// misses every captured member is retried against these.
     forwarded_builtins: Vec<ForwardedBuiltin>,
@@ -1680,28 +1673,23 @@ impl Module {
     }
 }
 
-/// A `@content` block plus, when the enclosing `@include` targets a mixin from
-/// another module, a snapshot of the call-site environment in which the content
-/// must run (dart-sass: a content block closes over its definition site).
+/// A `@content` block closes over the environment and file of the include site.
 struct ContentBlock {
     stmts: Rc<Vec<Stmt>>,
     /// The `using (params)` clause's parameters; `@content(args)` binds its
     /// arguments to these before the block runs.
     params: Option<Rc<ParamList>>,
-    /// `Some` only for a cross-module include: the environment to install while
-    /// the block runs, so the content resolves against the call site, not the
-    /// mixin's module.
-    caller_env: Option<Box<SavedModuleEnv>>,
+    /// The includer's environment, installed while the block runs.
+    caller_env: Option<Box<ContentEnv>>,
     /// The file the block was written in (the `@include` site's file). The
     /// block runs against it — dart's `@content` frame names the includer's
     /// file, and the block's output maps there — not against the mixin's.
     origin: Option<crate::value::MixinOrigin>,
 }
 
-/// The caller-side environment saved while a cross-module member call runs in
-/// the callee module's environment.
+/// The lexical environment saved at an include site for its `@content` block.
 #[derive(Clone)]
-struct SavedModuleEnv {
+struct ContentEnv {
     scopes: Vec<Scope>,
     /// Definition spans parallel to `scopes` (source-map only).
     var_spans: Vec<SpanScope>,
@@ -1712,10 +1700,6 @@ struct SavedModuleEnv {
     star_modules: Rc<Vec<&'static str>>,
     used_user_modules: Rc<HashMap<String, Rc<Module>>>,
     star_user_modules: Rc<Vec<Rc<Module>>>,
-    /// When set (a cross-module call), the module whose global scope was
-    /// installed: `leave_module` writes the (possibly mutated) global scope back
-    /// so a `!global` assignment inside the module persists.
-    write_back: Option<Rc<Module>>,
 }
 
 /// Live binding of a forwarded variable, including its name before any prefix.
@@ -10599,7 +10583,6 @@ mod tests {
             Value::Mixin(Box::new(SassMixin {
                 name: "m".to_string(),
                 user: None,
-                module: None,
             })),
         ];
         for v in &refused {

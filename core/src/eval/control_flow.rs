@@ -650,7 +650,7 @@ impl<'a> Evaluator<'a> {
         // A namespaced `@include ns.mixin`: resolve a user module bound to the
         // namespace, then a built-in (which exposes no mixins in this build).
         if let Some(ns) = module {
-            if let Some(target) = self.used_user_modules.get(ns).cloned() {
+            if let Some(target) = self.used_user_modules.get(ns) {
                 if is_private_member(name) {
                     // dart omits private members from a module's public view,
                     // so a reference to one is simply not found. (A LITERAL
@@ -659,42 +659,20 @@ impl<'a> Evaluator<'a> {
                     // spelling, which dart treats as an ordinary member.)
                     return Err(Error::at("Undefined mixin.", pos).with_length(full_length));
                 }
+                if let Some(mixin) = target.mixin(name) {
+                    return self.run_mixin(&mixin, args, content, content_params, pos, length, parents, sink);
+                }
                 // A built-in this module re-exports brings its mixins along
                 // (`@forward "sass:meta"` re-exports `load-css`/`apply`).
-                if target.mixin(name).is_none() {
-                    if let Some((owner, bare)) = super::meta::resolve_forwarded_builtin_mixin(&target, name) {
-                        if owner == "meta" && bare == "apply" {
-                            return self.exec_apply(
-                                args,
-                                content,
-                                content_params,
-                                pos,
-                                length,
-                                parents,
-                                sink,
-                            );
-                        }
-                        if owner == "meta" && bare == "load-css" {
-                            return self.exec_load_css(args, content, pos, parents, sink);
-                        }
+                if let Some((owner, bare)) = super::meta::resolve_forwarded_builtin_mixin(target, name) {
+                    if owner == "meta" && bare == "apply" {
+                        return self.exec_apply(args, content, content_params, pos, length, parents, sink);
+                    }
+                    if owner == "meta" && bare == "load-css" {
+                        return self.exec_load_css(args, content, pos, parents, sink);
                     }
                 }
-                let mixin = target
-                    .mixin(name)
-                    .ok_or_else(|| Error::at("Undefined mixin.", pos).with_length(full_length))?;
-                // A forwarded mixin runs in its DEFINING module's environment.
-                let exec = target.mixin_origin(name).unwrap_or(target);
-                return self.run_module_mixin(
-                    &exec,
-                    &mixin,
-                    args,
-                    content,
-                    content_params,
-                    pos,
-                    length,
-                    parents,
-                    sink,
-                );
+                return Err(Error::at("Undefined mixin.", pos).with_length(full_length));
             }
             if !self.used_modules.contains_key(ns) {
                 return Err(
@@ -704,19 +682,19 @@ impl<'a> Evaluator<'a> {
             }
             return Err(Error::at("Undefined mixin.", pos).with_length(full_length));
         }
+        if let Some(mixin) = self.lookup_mixin(name) {
+            return self.run_mixin(&mixin, args, content, content_params, pos, length, parents, sink);
+        }
         // A bare `@include` may resolve a user module mixin exposed unprefixed
         // via `@use … as *`.
-        if self.lookup_mixin(name).is_none() && !is_private_member(name) {
-            let hits: Vec<(Rc<Module>, Rc<UserCallable>)> = self
-                .star_user_modules
-                .iter()
-                .filter_map(|m| m.mixin(name).map(|mx| (Rc::clone(m), mx)))
-                .collect();
+        if !is_private_member(name) {
+            let mut hits = self.star_user_modules.iter().filter_map(|m| m.mixin(name));
+            let mixin = hits.next();
             // A built-in mixin exposed unprefixed the same way (`load-css` and
             // `apply` from `sass:meta`, directly or through a user module that
             // forwards it) competes for the same bare name.
             let builtin_hits = self.star_builtin_hits(name, MemberKind::Mixin);
-            if hits.len() + builtin_hits.len() > 1 {
+            if hits.next().is_some() || usize::from(mixin.is_some()) + builtin_hits.len() > 1 {
                 // dart carets the `@include` (and adds a secondary row per
                 // `@use`, which this renderer cannot draw yet).
                 return Err(
@@ -724,18 +702,8 @@ impl<'a> Evaluator<'a> {
                         .with_length(full_length),
                 );
             }
-            if let Some((m, mx)) = hits.into_iter().next() {
-                return self.run_module_mixin(
-                    &m,
-                    &mx,
-                    args,
-                    content,
-                    content_params,
-                    pos,
-                    length,
-                    parents,
-                    sink,
-                );
+            if let Some(mixin) = mixin {
+                return self.run_mixin(&mixin, args, content, content_params, pos, length, parents, sink);
             }
             if let Some((owner, bare)) = builtin_hits.into_iter().next() {
                 if owner == "meta" && bare == "apply" {
@@ -746,9 +714,23 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let mixin = self
-            .lookup_mixin(name)
-            .ok_or_else(|| Error::at("Undefined mixin.", pos).with_length(full_length))?;
+        Err(Error::at("Undefined mixin.", pos).with_length(full_length))
+    }
+
+    /// Evaluate arguments and capture `@content` at the include site, then
+    /// run the mixin in its lexical closure, including across `@forward`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_mixin(
+        &mut self,
+        mixin: &Rc<UserCallable>,
+        args: &[CallArg],
+        content: Option<Rc<Vec<Stmt>>>,
+        content_params: Option<Rc<ParamList>>,
+        pos: Pos,
+        length: usize,
+        parents: &[String],
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Error> {
         // dart-sass: passing a content block to a mixin that never uses
         // `@content` is an error, even when the block is empty.
         if content.is_some() && !body_uses_content(&mixin.def.body) {
@@ -758,7 +740,7 @@ impl<'a> Evaluator<'a> {
                 "Mixin doesn't accept a content block.",
                 pos,
                 length,
-                &declared(&mixin),
+                &declared(mixin),
             ));
         }
         // Arguments evaluate in the caller's environment; the body runs in
@@ -776,73 +758,11 @@ impl<'a> Evaluator<'a> {
         });
         // The body runs against the mixin's defining file (the `@include`
         // frame, recorded by the caller, already names this file).
-        let saved_env = self.enter_callable(&mixin);
-        let result = self
-            .bind_evaled_into_scope(&mixin.def.params, evaled, &arg_spans, &declared(&mixin))
-            .and_then(|()| {
-                self.content_stack.push(content_block);
-                self.in_mixin.push(true);
-                let r = self.exec(&mixin.def.body, parents, sink);
-                self.in_mixin.pop();
-                self.content_stack.pop();
-                r
-            })
-            .map_err(|e| self.finalize_error(e));
-        self.leave_callable(saved_env);
-        result
-    }
-
-    /// Execute an `@include ns.mixin` where `ns` is a user module: run the mixin
-    /// body in the module's own environment, while its `@content` block (if any)
-    /// runs back in the call site's environment.
-    #[allow(clippy::too_many_arguments)]
-    fn run_module_mixin(
-        &mut self,
-        module: &Rc<Module>,
-        mixin: &Rc<UserCallable>,
-        args: &[CallArg],
-        content: Option<Rc<Vec<Stmt>>>,
-        content_params: Option<Rc<ParamList>>,
-        pos: Pos,
-        length: usize,
-        parents: &[String],
-        sink: &mut Sink<'_>,
-    ) -> Result<(), Error> {
-        if content.is_some() && !body_uses_content(&mixin.def.body) {
-            // Raised BEFORE the mixin is entered, so its own frame is not on
-            // the stack — dart shows only the caller's.
-            return Err(self.error_with_declaration_at(
-                "Mixin doesn't accept a content block.",
-                pos,
-                length,
-                &declared(mixin),
-            ));
-        }
-        // Evaluate the arguments at the call site (so they resolve in the
-        // caller's scope), then enter the module's environment and the
-        // mixin's lexical closure for the body. Snapshot the call-site env
-        // so a `@content` block runs there, not in the module.
-        let (evaled, arg_spans) = self.eval_call_args_spanned(args)?;
-        let content_block = content.map(|stmts| {
-            let snapshot = self.snapshot_env();
-            ContentBlock {
-                stmts,
-                params: content_params.clone(),
-                caller_env: Some(Box::new(snapshot)),
-                origin: Some(self.current_mixin_origin()),
-            }
-        });
-        let saved = self.enter_module(module);
-        // The mixin's own defining file beats the module handed to us: a
-        // multi-hop `@forward` can name a module other than the file that
-        // wrote the mixin.
         let saved_env = self.enter_callable(mixin);
         let result = self
             .bind_evaled_into_scope(&mixin.def.params, evaled, &arg_spans, &declared(mixin))
             .and_then(|()| {
                 self.content_stack.push(content_block);
-                // A mixin body: `meta.content-exists()` is allowed and answers
-                // for THIS include (as on the direct include path).
                 self.in_mixin.push(true);
                 let r = self.exec(&mixin.def.body, parents, sink);
                 self.in_mixin.pop();
@@ -851,7 +771,6 @@ impl<'a> Evaluator<'a> {
             })
             .map_err(|e| self.finalize_error(e));
         self.leave_callable(saved_env);
-        self.leave_module(saved);
         result
     }
 
@@ -1006,14 +925,6 @@ impl<'a> Evaluator<'a> {
                 origin: Some(self.current_mixin_origin()),
             }
         });
-        // A mixin captured from another module runs in that module's
-        // environment; either way the body runs in its lexical closure and
-        // the `@content` block runs back at the call site.
-        let module = mixin
-            .module
-            .as_ref()
-            .and_then(|m| Rc::clone(m).downcast::<Module>().ok());
-        let saved = module.as_ref().map(|m| self.enter_module(m));
         // Frames inside the body name the mixin itself (`m()`), not the
         // `meta.apply` that invoked it.
         let saved_member_name = std::mem::replace(&mut self.member, Rc::clone(&callable.frame_name));
@@ -1044,9 +955,6 @@ impl<'a> Evaluator<'a> {
             .map_err(|e| self.finalize_error(e));
         self.leave_callable(saved_env);
         self.member = saved_member_name;
-        if let Some(saved) = saved {
-            self.leave_module(saved);
-        }
         result
     }
 
@@ -1128,7 +1036,7 @@ impl<'a> Evaluator<'a> {
         }
         self.pop_scope();
         if let Some(restore) = restore {
-            self.leave_module(restore);
+            self.install_env(restore);
         }
         self.leave_module_file(saved_file);
         self.leave_call(saved_member);

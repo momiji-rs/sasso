@@ -509,24 +509,18 @@ impl<'a> Evaluator<'a> {
             return Ok(Value::Mixin(Box::new(SassMixin {
                 name,
                 user: Some(m as Rc<dyn std::any::Any>),
-                module: None,
-                // Same-module capture: remember the defining file so a later
-                // `meta.apply` from elsewhere resolves relative loads here.
             })));
         }
-        // A mixin exposed unprefixed via `@use … as *`. Its body runs in the
-        // owning module's environment, so capture that module too. A BUILT-IN
-        // mixin exposed the same way (`load-css` from a starred `sass:meta`,
-        // or from a starred module that forwards it) competes for the same bare
-        // name, so one check covers both.
+        // A bare name may resolve through `@use … as *`, including a built-in
+        // that a starred module re-exports.
         let builtin_hits = self.star_builtin_hits(&name, MemberKind::Mixin);
         {
-            let hits: Vec<&Rc<Module>> = if is_private_member(&name) {
+            let hits: Vec<Rc<UserCallable>> = if is_private_member(&name) {
                 Vec::new()
             } else {
                 self.star_user_modules
                     .iter()
-                    .filter(|m| m.mixin(&name).is_some())
+                    .filter_map(|m| m.mixin(&name))
                     .collect()
             };
             if hits.len() + builtin_hits.len() > 1 {
@@ -535,24 +529,16 @@ impl<'a> Evaluator<'a> {
                     pos,
                 ));
             }
-            if let Some(module) = hits.into_iter().next() {
-                let m = module.mixin(&name).ok_or_else(|| {
-                    Error::at(
-                        format!("Mixin not found: {}", crate::value::serialize_quoted(&name)),
-                        pos,
-                    )
-                })?;
+            if let Some(m) = hits.into_iter().next() {
                 return Ok(Value::Mixin(Box::new(SassMixin {
                     name,
-                    user: Some(Rc::clone(&m) as Rc<dyn std::any::Any>),
-                    module: Some(Rc::clone(module) as Rc<dyn std::any::Any>),
+                    user: Some(m as Rc<dyn std::any::Any>),
                 })));
             }
             if let Some((_, bare)) = builtin_hits.into_iter().next() {
                 return Ok(Value::Mixin(Box::new(SassMixin {
                     name: bare,
                     user: None,
-                    module: None,
                 })));
             }
         }
@@ -639,8 +625,7 @@ impl<'a> Evaluator<'a> {
             if let Some(m) = module.mixin(name) {
                 return Ok(Value::Mixin(Box::new(SassMixin {
                     name: name.to_string(),
-                    user: Some(Rc::clone(&m) as Rc<dyn std::any::Any>),
-                    module: Some(Rc::clone(module) as Rc<dyn std::any::Any>),
+                    user: Some(m as Rc<dyn std::any::Any>),
                 })));
             }
             // A built-in mixin this module re-exports is part of its public
@@ -649,7 +634,6 @@ impl<'a> Evaluator<'a> {
                 return Ok(Value::Mixin(Box::new(SassMixin {
                     name: bare,
                     user: None,
-                    module: None,
                 })));
             }
             return Err(Error::at(
@@ -667,7 +651,6 @@ impl<'a> Evaluator<'a> {
                     // to one taken under that spelling.
                     name: name.replace('_', "-"),
                     user: None,
-                    module: None,
                 })));
             }
             return Err(Error::at(
@@ -1016,7 +999,6 @@ impl<'a> Evaluator<'a> {
                             MemberKind::Mixin => Value::Mixin(Box::new(SassMixin {
                                 name: name.to_string(),
                                 user: None,
-                                module: None,
                             })),
                             // The real value, not `null`: dart answers
                             // `("e": 2.718281828459045, "pi": …)` and this
@@ -1068,10 +1050,7 @@ impl<'a> Evaluator<'a> {
                     }),
                     MemberKind::Mixin => Value::Mixin(Box::new(SassMixin {
                         name: name.clone(),
-                        user: module
-                            .mixin(&name)
-                            .map(|m| Rc::clone(&m) as Rc<dyn std::any::Any>),
-                        module: Some(Rc::clone(&module) as Rc<dyn std::any::Any>),
+                        user: module.mixin(&name).map(|m| m as Rc<dyn std::any::Any>),
                     })),
                 };
                 (key, val)

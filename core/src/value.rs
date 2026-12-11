@@ -235,10 +235,6 @@ pub(crate) struct SassMixin {
     /// The captured user `@mixin` definition, or `None` for a built-in
     /// reference. Type-erased to break the `ast` ↔ `value` cycle.
     pub user: Option<std::rc::Rc<dyn std::any::Any>>,
-    /// The module the captured mixin came from, when it was resolved from
-    /// another `@use`d module (so its body runs in that module's environment).
-    /// `None` for a same-module reference. Type-erased to break the cycle.
-    pub module: Option<std::rc::Rc<dyn std::any::Any>>,
 }
 
 /// The file a callable was written in, captured with it. Its body runs against
@@ -4311,7 +4307,6 @@ mod tests {
             Value::Mixin(Box::new(SassMixin {
                 name: "m".to_string(),
                 user: None,
-                module: None,
             })),
         ];
         // The list above is the whole enum, so a new variant cannot be added
