@@ -3,6 +3,8 @@
     "sass_api_css_bytes": 521028,
     "sass_api_css_sha256": "645d0c3f49df772259742425155f9b35742adf274aafe680e7f46056a6ec3346",
     "v0.22.3": "87f1194aa1c19ddfc9a530d8876a906ae215bf7d",
+    "npm_tarball_integrity": "sha512-YiYcwuI2ewNijNoIruOCuSCb1inqnJhOuQzYIi509fHWiGLmd6rRnHQbsgLvkvGUkJVRipWvU5sFp/9RJSvSVg==",
+    "registry_files_identical": {"javascript": 24, "wasm": 4, "typescript_declarations": 4},
     "npm_workflow_zip_sha256": "d87c6fe832358cc8166b553ee078ad0025912617732a76a5579c690f25f1cf72",
     "linux_node_sha256": "63ca11895901d64c923e665ed6592f1d6d8b143a2c4837fce4c6d54c18ee08d9",
     "apple_node_sha256": "a1a8fa8b9dd6c6953c526105e020af58c2b6210130115b25de4b90bc83c1412f",
