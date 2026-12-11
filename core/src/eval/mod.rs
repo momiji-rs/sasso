@@ -1469,10 +1469,10 @@ struct Module {
     /// For members re-exported via `@forward`, the module they actually live
     /// in (the variable entry also carries the ORIGINAL name): reads, writes
     /// and calls route there so the defining module's environment is live.
-    var_origins: HashMap<String, VarOrigin>,
+    var_origins: HashMap<String, Rc<VarOrigin>>,
     /// Write-through targets, including forwarded variables shadowed by a
     /// local binding. `None` uses `var_origins` for both reads and writes.
-    var_write_origins: Option<HashMap<String, VarOrigin>>,
+    var_write_origins: Option<HashMap<String, Rc<VarOrigin>>>,
     fn_origins: HashMap<String, Rc<Module>>,
     mixin_origins: HashMap<String, Rc<Module>>,
     /// The identity of the original explicit configuration this module was
@@ -1555,6 +1555,16 @@ impl Module {
             .map(|(_, v)| v.clone())
     }
 
+    /// Definition span of a public variable, following the same read origin
+    /// as its value. A forwarded binding can be reassigned after this module
+    /// was loaded.
+    fn var_span(&self, name: &str) -> Option<VarSpan> {
+        let (table, key) = self.var_origin(name).map_or((&self.var_spans, name), |origin| {
+            (&origin.module.var_spans, origin.name.as_ref())
+        });
+        table.borrow().get(key).copied()
+    }
+
     /// Whether every key of `vars` is canonical. Cached against the key count,
     /// which is exact here: the table is the module's global scope, and a scope
     /// only loses keys when it is recycled, which needs it to have no other
@@ -1565,7 +1575,7 @@ impl Module {
     }
     /// The defining module (and original variable name) of a forwarded
     /// variable, dash/underscore-insensitively.
-    fn var_origin(&self, name: &str) -> Option<&VarOrigin> {
+    fn var_origin(&self, name: &str) -> Option<&Rc<VarOrigin>> {
         if let Some(origin) = self.var_origins.get(name) {
             return Some(origin);
         }
@@ -1584,7 +1594,7 @@ impl Module {
     }
     /// The write-through target of a forwarded variable (kept even when
     /// shadowed by the module's own same-named variable).
-    fn var_write_origin(&self, name: &str) -> Option<&VarOrigin> {
+    fn var_write_origin(&self, name: &str) -> Option<&Rc<VarOrigin>> {
         let Some(origins) = &self.var_write_origins else {
             return self.var_origin(name);
         };
@@ -1714,6 +1724,8 @@ struct ContentEnv {
 struct VarOrigin {
     module: Rc<Module>,
     name: Rc<str>,
+    /// Definition span when this forwarded value was last captured.
+    span: Option<VarSpan>,
 }
 
 /// Members a module re-exports via `@forward`, accumulated while it evaluates.
@@ -1721,11 +1733,7 @@ struct VarOrigin {
 struct Forwarded {
     /// Legacy imports consume the value captured at the last forward. Module
     /// members also retain their origin for subsequent live reads and writes.
-    vars: HashMap<String, (Value, VarOrigin)>,
-    /// Definition spans for `vars`, keyed identically (source-map only): a
-    /// forwarded variable keeps pointing at the `$x: <value>` that defined it
-    /// in its home module.
-    var_spans: HashMap<String, VarSpan>,
+    vars: HashMap<String, (Value, Rc<VarOrigin>)>,
     functions: HashMap<String, Rc<UserCallable>>,
     mixins: HashMap<String, Rc<UserCallable>>,
     /// The modules in whose environments forwarded callables execute.

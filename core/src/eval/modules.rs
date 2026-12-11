@@ -1708,7 +1708,9 @@ impl<'a> Evaluator<'a> {
         let mut mixin_origins: HashMap<String, Rc<Module>> = HashMap::default();
         {
             let mut vars = vars_scope.borrow_mut();
-            let mut spans = var_spans_scope.borrow_mut();
+            // Module reads follow a variable's live origin. Only a lexical
+            // closure sharing the global frame can also read the snapshot.
+            let mut spans = (Rc::strong_count(&var_spans_scope) > 1).then(|| var_spans_scope.borrow_mut());
             let count = forwarded.vars.len();
             let empty = vars.is_empty();
             // Reinsert the snapshots in their original traversal order. A later
@@ -1729,8 +1731,10 @@ impl<'a> Evaluator<'a> {
                 }
                 if let std::collections::hash_map::Entry::Vacant(e) = vars.entry(k.clone()) {
                     e.insert(value);
-                    if let Some(sp) = forwarded.var_spans.get(&k) {
-                        spans.insert(k.clone(), *sp);
+                    if let Some(spans) = &mut spans {
+                        if let Some(sp) = origin.span {
+                            spans.insert(k.clone(), sp);
+                        }
                     }
                     var_origins.insert(k, origin);
                 }
@@ -2009,6 +2013,25 @@ impl<'a> Evaluator<'a> {
             let home = module.var_origin(name);
             let home_module = home.map_or(&module, |origin| &origin.module);
             let staged = &mut self.forwarded.vars;
+            let home_name = home.map_or(name.as_str(), |origin| origin.name.as_ref());
+            let span = if self.options.source_map {
+                module
+                    .var_spans
+                    .borrow()
+                    .get(name)
+                    .copied()
+                    .or_else(|| home.and_then(|origin| origin.span))
+            } else {
+                None
+            };
+            let capture = |span| match home {
+                Some(origin) if origin.span == span => Rc::clone(origin),
+                _ => Rc::new(VarOrigin {
+                    module: Rc::clone(home_module),
+                    name: home.map_or_else(|| Rc::from(home_name), |origin| Rc::clone(&origin.name)),
+                    span,
+                }),
+            };
             if let Some((snapshot, previous)) = staged.get_mut(key.as_ref()) {
                 if !Rc::ptr_eq(&previous.module, home_module) {
                     return Err(Error::at(
@@ -2016,25 +2039,14 @@ impl<'a> Evaluator<'a> {
                         pos,
                     ));
                 }
-                // Another path to the same home refreshes the snapshot. The
-                // home module may have been assigned since the previous forward.
+                // A second path to the same home refreshes the snapshot.
                 *snapshot = value.clone();
-                let home_name = home.map_or(name.as_str(), |origin| origin.name.as_ref());
-                if previous.name.as_ref() != home_name {
-                    previous.name =
-                        home.map_or_else(|| Rc::from(home_name), |origin| Rc::clone(&origin.name));
-                }
-                if let Some(span) = module.var_spans.borrow().get(name) {
-                    self.forwarded.var_spans.insert(key.into_owned(), *span);
+                let span = span.or(previous.span);
+                if previous.name.as_ref() != home_name || previous.span != span {
+                    *previous = capture(span);
                 }
             } else {
-                if let Some(span) = module.var_spans.borrow().get(name) {
-                    self.forwarded.var_spans.insert(key.to_string(), *span);
-                }
-                let origin = home.cloned().unwrap_or_else(|| VarOrigin {
-                    module: Rc::clone(&module),
-                    name: Rc::from(name.as_str()),
-                });
+                let origin = capture(span);
                 let key = key.into_owned();
                 let snapshot = value.clone();
                 // This table is dismantled when the module or import finishes.

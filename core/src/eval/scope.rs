@@ -28,7 +28,7 @@ impl<'a> Evaluator<'a> {
         if !is_private_member(name) {
             for m in self.star_user_modules.iter() {
                 if m.vars.borrow().contains_key(name) {
-                    return m.var_spans.borrow().get(name).copied();
+                    return m.var_span(name);
                 }
             }
         }
@@ -64,13 +64,7 @@ impl<'a> Evaluator<'a> {
     /// `@forward` to the module that actually defines it (dart
     /// `_getVariableNodeFromGlobalModule` / `Module.variableNodes`).
     fn module_var_span(&self, ns: &str, name: &str) -> Option<VarSpan> {
-        let module = self.used_user_modules.get(ns)?;
-        let (target, orig) = module
-            .var_origin(name)
-            .map(|origin| (&origin.module, origin.name.as_ref()))
-            .unwrap_or((module, name));
-        let sp = target.var_spans.borrow().get(orig).copied();
-        sp
+        self.used_user_modules.get(ns)?.var_span(name)
     }
 
     /// Turn a 1-based source position in the CURRENT file into a [`VarSpan`]
