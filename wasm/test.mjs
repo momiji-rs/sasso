@@ -4527,6 +4527,59 @@ for (const mode of [[], ["--poll"], ["--no-poll"]]) {
   }
 }
 
+// Under --poll, a dangling dependency symlink becoming valid must be seen as
+// an arrival even when another matching partial already succeeded, because
+// the newly available candidate makes the import ambiguous.
+{
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-dangling-symlink-"));
+  const src = join(wdir, "src");
+  const out = join(wdir, "out");
+  mkdirSync(src);
+  mkdirSync(out);
+  writeFileSync(join(src, "main.scss"), '@use "dep";\n.a { color: dep.$c; }\n');
+  writeFileSync(join(src, "_dep.sass"), "$c: red\n");
+  symlinkSync("dep.data", join(src, "_dep.scss"));
+  const proc = spawn(
+    process.execPath,
+    [cliPath, "--no-source-map", "--no-error-css", "--watch", "--poll", "src/main.scss:out/main.css"],
+    { cwd: wdir, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let stdout = "";
+  let stderr = "";
+  proc.stdout.on("data", (b) => (stdout += b));
+  proc.stderr.on("data", (b) => (stderr += b));
+  const until = async (pred, ms) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (pred()) return true;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return false;
+  };
+  try {
+    assert.ok(await until(() => stdout.includes("Sass is watching"), 20000), `no banner: ${stdout}${stderr}`);
+    assert.ok(await until(() => existsSync(join(out, "main.css")), 20000), "initial output missing");
+    assert.match(readFileSync(join(out, "main.css"), "utf8"), /red/);
+
+    writeFileSync(join(src, "dep.data"), "$c: blue;\n");
+    assert.ok(
+      await until(() => !existsSync(join(out, "main.css")) && stderr.includes("Error:"), 20000),
+      `dangling symlink target appearing did not trigger ambiguity error: ${stdout}\n${stderr}`,
+    );
+
+    rmSync(join(src, "dep.data"));
+    assert.ok(
+      await until(() => existsSync(join(out, "main.css")), 20000),
+      `removing symlink target did not recover: ${stdout}\n${stderr}`,
+    );
+    assert.match(readFileSync(join(out, "main.css"), "utf8"), /red/);
+    console.log("ok: cli --watch --poll — dangling dependency symlink target appearing triggers ambiguity and removal recovers");
+  } finally {
+    proc.kill();
+    rmSync(wdir, { recursive: true, force: true });
+  }
+}
+
 // Two failing pairs whose outputs sit beside each other's sources. A failing
 // job accepts any change in its directories, because anything there may be
 // the fix — and each writes an error stylesheet into the directory the other

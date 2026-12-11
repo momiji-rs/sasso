@@ -1718,6 +1718,12 @@ function runWatch(jobs, common, opts) {
   // reported by the platform.
   let sawNameless = false;
   let stamps = new Map();
+  const isStylesheetName = (name) => {
+    const dot = name.lastIndexOf(".");
+    const ext = dot < 0 ? "" : name.slice(dot + 1);
+    // Case-insensitive filesystems can also fold a non-ASCII suffix.
+    return /[^\x00-\x7f]/.test(ext) || /^(scss|sass|css)$/i.test(ext);
+  };
   let neighbours = new Map();
   const surveyNeighbours = (dirs) => {
     const seen = new Map();
@@ -1729,18 +1735,21 @@ function runWatch(jobs, common, opts) {
         continue; // vanished; the next event will notice
       }
       for (const entry of entries) {
-        if (entry.isFile()) {
-          // The filesystem importer tries stylesheet suffixes, including for
-          // partials and index files. Directory and symlink names can be
-          // arbitrary. An explicit input already has its own file stamp.
-          const dot = entry.name.lastIndexOf(".");
-          const ext = dot < 0 ? "" : entry.name.slice(dot + 1);
-          // Case-insensitive filesystems can also fold a non-ASCII suffix.
-          if (!/[^\x00-\x7f]/.test(ext) && !/^(scss|sass|css)$/i.test(ext)) continue;
-        }
+        // The filesystem importer tries stylesheet suffixes, including for
+        // partials and index files. Directory and symlink names can be
+        // arbitrary. An explicit input already has its own file stamp.
+        if (entry.isFile() && !isStylesheetName(entry.name)) continue;
         const full = pathKey(join(d, entry.name));
         if (allOurs.has(full)) continue;
-        seen.set(full, mtime(full));
+        let st;
+        try {
+          st = statSync(full, { throwIfNoEntry: false });
+        } catch {
+          continue; // unreachable symlink target; appearance is an arrival
+        }
+        if (!st) continue; // vanished or dangling symlink; appearance is an arrival
+        if (st.isFile() && !isStylesheetName(entry.name)) continue;
+        seen.set(full, st.mtimeMs);
       }
     }
     return seen;

@@ -159,11 +159,22 @@ impl Stamp {
     }
 }
 
+fn is_stylesheet_name(name: &std::ffi::OsStr) -> bool {
+    // A case-insensitive volume can also match non-ASCII suffixes
+    // (e.g. APFS resolves 'x.scss' to 'x.ſcſs').
+    name.to_string_lossy().rsplit_once('.').is_some_and(|(_, ext)| {
+        !ext.is_ascii()
+            || ["scss", "sass", "css"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
 /// FNV-1a of names that can affect filesystem import resolution, excluding
 /// our own outputs. An explicitly named CLI input is watched by its own stamp.
 fn entry_set(dir: &Path, ours: &[std::ffi::OsString]) -> Option<u64> {
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut names: Vec<_> = entries
+    let mut names: Vec<(std::ffi::OsString, u8)> = entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
@@ -173,26 +184,41 @@ fn entry_set(dir: &Path, ours: &[std::ffi::OsString]) -> Option<u64> {
             // FsImporter looks for .scss, .sass and .css files, including
             // partials. Other regular files (e.g. an editor's .swp) cannot
             // satisfy a lookup. Directories of any name can supply an index,
-            // including through a symlink. Keep uncertain types as well.
-            // A case-insensitive volume can also match non-ASCII suffixes
-            // (e.g. APFS resolves 'x.scss' to 'x.ſcſs').
-            let stylesheet = name.to_string_lossy().rsplit_once('.').is_some_and(|(_, ext)| {
-                !ext.is_ascii()
-                    || ["scss", "sass", "css"]
-                        .iter()
-                        .any(|e| ext.eq_ignore_ascii_case(e))
-            });
-            (stylesheet || !entry.file_type().is_ok_and(|ty| ty.is_file())).then_some(name)
+            // including through a symlink. Keep uncertain types as well, and
+            // omit dangling symlinks so their target appearing is an arrival.
+            let kind = match entry.file_type() {
+                Ok(ty) if ty.is_file() => {
+                    if !is_stylesheet_name(&name) {
+                        return None;
+                    }
+                    1u8
+                }
+                Ok(ty) if ty.is_symlink() => match std::fs::metadata(entry.path()) {
+                    Ok(meta) if meta.is_file() => {
+                        if !is_stylesheet_name(&name) {
+                            return None;
+                        }
+                        1u8
+                    }
+                    Ok(_) => 2u8,
+                    Err(_) => return None,
+                },
+                Ok(_) => 2u8,
+                Err(_) => 3u8,
+            };
+            Some((name, kind))
         })
         .collect();
     names.sort();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for n in names {
+    for (n, kind) in names {
         for b in n.to_string_lossy().as_bytes() {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x1000_0000_01b3);
         }
         h ^= 0;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+        h ^= u64::from(kind);
         h = h.wrapping_mul(0x1000_0000_01b3);
     }
     Some(h)
@@ -1082,6 +1108,62 @@ mod tests {
             assert_eq!(snapshot.changes(|_| stamp_of(3)), std::slice::from_ref(&entry));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A dangling symlink to a non-stylesheet target cannot resolve an import
+    /// yet, so excluding it from the directory fingerprint makes creating that
+    /// target look like an arrival.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_dependency_symlink_becomes_an_arrival_when_its_target_appears() {
+        let dir = std::env::temp_dir().join(format!("sasso-dangling-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("main.scss");
+        let output = dir.join("main.css");
+        let link = dir.join("_dep.scss");
+        let target = dir.join("dep.data");
+        let swap = dir.join(".main.scss.swp");
+        std::fs::write(&entry, "@use \"dep\";\n").unwrap();
+        std::fs::write(&output, "").unwrap();
+        std::os::unix::fs::symlink("dep.data", &link).unwrap();
+
+        for ours in [&[][..], std::slice::from_ref(&output)] {
+            let mut snapshot = Snapshot::default();
+            snapshot.follow([(entry.clone(), stamp_of(1))], [dir.clone()], ours, |_| {
+                stamp_of(1)
+            });
+
+            std::fs::write(&swap, "ignored").unwrap();
+            let changes = snapshot.changes(|path| if path == dir { stamp_of(2) } else { stamp_of(1) });
+            assert!(changes.is_empty(), "{changes:?}");
+            std::fs::remove_file(&swap).unwrap();
+
+            std::fs::write(&target, "$c: blue;\n").unwrap();
+            assert_eq!(
+                snapshot.changes(|path| if path == dir { stamp_of(3) } else { stamp_of(1) }),
+                std::slice::from_ref(&dir)
+            );
+
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(
+                snapshot.changes(|path| if path == dir { stamp_of(4) } else { stamp_of(1) }),
+                std::slice::from_ref(&dir)
+            );
+        }
+
+        // Verify the coarse-clock directory digest directly as well.
+        std::os::unix::fs::symlink("target.data", dir.join("other.data")).unwrap();
+        let before_other = digest_of(&dir, true);
+        std::fs::write(dir.join("target.data"), "ignored").unwrap();
+        assert_eq!(before_other, digest_of(&dir, true));
+
+        std::os::unix::fs::symlink("target_dir", dir.join("theme")).unwrap();
+        let before_dir = digest_of(&dir, true);
+        std::fs::create_dir(dir.join("target_dir")).unwrap();
+        assert_ne!(before_dir, digest_of(&dir, true));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// An atomic save — write a temporary file, rename it over the original —
