@@ -13,6 +13,8 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- `@each` iterates a Sass map directly. Destructuring binds the key and value
+  in place, and loops that return early only visit entries up to the return.
 - Modules accumulate each forwarded variable's snapshot and live binding in
   one temporary table. Large forwarding graphs can release old table storage
   during compilation.

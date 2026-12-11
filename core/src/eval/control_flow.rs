@@ -1,28 +1,12 @@
 use super::*;
 
-/// Iteration source for `@each`. A list is held as its shared `Rc<[Value]>`
-/// handle so each iteration clones a single element on demand (avoiding the
-/// up-front `Vec<Value>` copy of the whole collection); maps and scalars are
-/// materialised into a small owned set.
-pub(super) enum EachItems {
-    Shared(std::rc::Rc<[Value]>),
-    Owned(Vec<Value>),
-}
-
-impl EachItems {
-    pub(super) fn len(&self) -> usize {
-        match self {
-            EachItems::Shared(items) => items.len(),
-            EachItems::Owned(items) => items.len(),
-        }
-    }
-
-    /// Clone the `i`th item — one element, never the whole collection.
-    pub(super) fn get(&self, i: usize) -> Value {
-        match self {
-            EachItems::Shared(items) => items[i].clone(),
-            EachItems::Owned(items) => items[i].clone(),
-        }
+/// Length of a single evaluated `@each` source. A scalar, including null,
+/// supplies exactly one item (dart-sass `Value.asList`).
+pub(super) fn each_len(source: &Value) -> usize {
+    match source {
+        Value::List(list) => list.items.len(),
+        Value::Map(map) => map.entries.len(),
+        _ => 1,
     }
 }
 
@@ -80,63 +64,37 @@ impl<'a> Evaluator<'a> {
         Ok((start_i, end_i, start.unit().to_string()))
     }
 
-    /// The values `@each` iterates: a list yields its items, `null` yields
-    /// nothing, and any other value is iterated once. A list returns its
-    /// `Rc<[Value]>` handle directly (a refcount bump) so the loop can clone
-    /// one element per iteration instead of deep-copying the whole collection
-    /// up front; maps and scalars build a small owned set.
-    pub(super) fn eval_each_items(&mut self, e: &Expr) -> Result<EachItems, Error> {
-        match self.eval_expr(e)? {
-            Value::List(l) => Ok(EachItems::Shared(l.items.clone())),
-            // `@each` over a map yields each `key value` pair as a two-element
-            // space list, so `@each $k, $v in $map` destructures correctly.
-            Value::Map(m) => Ok(EachItems::Owned(
-                m.entries
-                    .as_ref()
-                    .clone()
-                    .into_iter()
-                    .map(|(k, v)| {
-                        Value::List(List {
-                            items: vec![k, v].into(),
-                            sep: ListSep::Space,
-                            bracketed: false,
-                            keywords: None,
-                        })
-                    })
-                    .collect(),
-            )),
-            // Any non-list — INCLUDING null — iterates as a singleton (dart
-            // `Value.asList` defaults to `[this]`; bootstrap's `valid-radius`
-            // relies on `@each $v in null` running once with `$v: null`).
-            other => Ok(EachItems::Owned(vec![other])),
-        }
-    }
-
-    /// Bind `@each` variables to an item, destructuring a list across
-    /// multiple variables (missing elements become `null`).
-    /// `span` is the definition span every bound variable gets — dart binds all
-    /// of them to `_expressionNode(node.list)`, the list expression itself
-    /// (evaluate.dart:1441, `_setMultipleVariables` at 1465).
-    pub(super) fn bind_each(&mut self, vars: &[String], item: Value, span: VarSpan) {
-        if vars.len() == 1 {
-            self.set_local(&vars[0], item, span);
-            return;
-        }
-        match item {
-            // Index the list's `Rc<[Value]>` directly — cloning only the
-            // elements the vars need, with no intermediate `Vec<Value>`.
-            Value::List(l) => {
-                for (i, v) in vars.iter().enumerate() {
-                    let val = l.items.get(i).cloned().unwrap_or(Value::Null);
-                    self.set_local(v, val, span);
+    /// Bind one item from the collection evaluated before entering the loop.
+    /// Each variable gets the definition span of the collection expression.
+    pub(super) fn bind_each(&mut self, vars: &[String], source: &Value, index: usize, span: VarSpan) {
+        let item = match source {
+            Value::Map(map) => {
+                let (key, value) = &map.entries[index];
+                if vars.len() == 1 {
+                    // A single variable can observe the whole space-separated pair.
+                    let pair = List::new([key.clone(), value.clone()], ListSep::Space, false);
+                    self.set_local(&vars[0], Value::List(pair), span);
+                } else {
+                    self.set_local(&vars[0], key.clone(), span);
+                    self.set_local(&vars[1], value.clone(), span);
+                    for name in &vars[2..] {
+                        self.set_local(name, Value::Null, span);
+                    }
                 }
+                return;
             }
-            // A non-list binds to the first var; the remaining vars are null.
-            other => {
-                self.set_local(&vars[0], other, span);
-                for v in &vars[1..] {
-                    self.set_local(v, Value::Null, span);
-                }
+            Value::List(list) => &list.items[index],
+            scalar => scalar,
+        };
+        if vars.len() == 1 {
+            self.set_local(&vars[0], item.clone(), span);
+        } else {
+            let fields = match item {
+                Value::List(list) => &*list.items,
+                scalar => std::slice::from_ref(scalar),
+            };
+            for (i, name) in vars.iter().enumerate() {
+                self.set_local(name, fields.get(i).cloned().unwrap_or(Value::Null), span);
             }
         }
     }
@@ -579,14 +537,14 @@ impl<'a> Evaluator<'a> {
                     body,
                     list_pos,
                 } => {
-                    let items = self.eval_each_items(list)?;
+                    let items = self.eval_expr(list)?;
                     // Resolved BEFORE the loop scope is pushed, like dart
                     // (evaluate.dart:1441 precedes `_environment.scope`).
                     let span = self.expression_node(list, *list_pos);
                     self.push_scope(true);
                     let mut result = Ok(None);
-                    for i in 0..items.len() {
-                        self.bind_each(vars, items.get(i), span);
+                    for i in 0..each_len(&items) {
+                        self.bind_each(vars, &items, i, span);
                         result = self.run_fn_body(body);
                         if matches!(result, Ok(None)) {
                             continue;

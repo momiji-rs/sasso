@@ -3462,15 +3462,15 @@ impl<'a> Evaluator<'a> {
                     body,
                     list_pos,
                 } => {
-                    let items = self.eval_each_items(list)?;
+                    let items = self.eval_expr(list)?;
                     // Source-map: every bound variable is defined by the list
                     // expression, resolved before the scope is pushed
                     // (evaluate.dart:1441).
                     let span = self.expression_node(list, *list_pos);
                     self.push_scope(true);
                     let mut result = Ok(());
-                    for i in 0..items.len() {
-                        self.bind_each(vars, items.get(i), span);
+                    for i in 0..control_flow::each_len(&items) {
+                        self.bind_each(vars, &items, i, span);
                         result = self.exec(body, parents, sink);
                         if result.is_err() {
                             break;

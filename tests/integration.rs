@@ -2297,6 +2297,52 @@ fn at_for_loop() {
     );
 }
 
+/// Measured with dart-sass 1.104.1 on 2026-12-10. Both statement and function
+/// loops observe the original map even if the body reassigns the source.
+#[test]
+fn each_map_pairs_and_destructured_snapshot() {
+    let source = r#"@use 'sass:list';
+@use 'sass:map';
+@use 'sass:meta';
+$m: ('first': [one, two], 'second': null);
+@function find-second($source) {
+  @each $k, $v, $extra in $source {
+    $source: map.set($source, 'second', changed);
+    @if $k == 'second' { @return ($v == null) ($extra == null); }
+  }
+  @return missing;
+}
+.test {
+  @each $pair in $m {
+    pair: list.length($pair) list.separator($pair) list.is-bracketed($pair);
+    key: list.nth($pair, 1);
+    value: meta.inspect(list.nth($pair, 2));
+  }
+  second: find-second($m);
+  $source: $m;
+  @each $k, $v, $extra in $source {
+    $source: map.set($source, 'second', changed);
+    binding: $k meta.inspect($v) ($extra == null);
+  }
+  after: map.get($source, 'second');
+}
+"#;
+    let expected = r#".test {
+  pair: 2 space false;
+  key: "first";
+  value: [one, two];
+  pair: 2 space false;
+  key: "second";
+  value: null;
+  second: true true;
+  binding: "first" [one, two] true;
+  binding: "second" null true;
+  after: changed;
+}
+"#;
+    assert_eq!(css(source), expected);
+}
+
 #[test]
 fn at_each_loop() {
     assert_eq!(
