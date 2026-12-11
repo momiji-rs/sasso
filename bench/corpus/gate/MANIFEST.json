@@ -1,6 +1,10 @@
 {
   "expectedMarker": ".sasso-gate-corpus",
   "files": {
+    "each_map.scss": {
+      "bytes": 2036,
+      "sha256": "37ee6e34c0a29908"
+    },
     "extend_heavy.scss": {
       "bytes": 10699,
       "sha256": "6d48fc9bad513ca4"
@@ -387,5 +391,5 @@
     }
   },
   "generator": "bench/scripts/gen_gate_corpora.py",
-  "generatorVersion": 7
+  "generatorVersion": 8
 }

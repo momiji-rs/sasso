@@ -62,6 +62,9 @@ const MODULE_CALLS: &str = include_str!("../bench/corpus/gate/module_calls.scss"
 /// maps in `module_calls` exercise lookup but barely exercise construction.
 const LARGE_MAP_LITERAL: &str = include_str!("../bench/corpus/gate/large_map_literal.scss");
 
+/// Full walks and first-iteration returns over the same 96-entry token map.
+const EACH_MAP: &str = include_str!("../bench/corpus/gate/each_map.scss");
+
 /// A token sheet built from its own `@function`s and `@mixin`s, with five
 /// modules `@use`d. No other corpus defines a `@function`, so a user
 /// callable's per-call work (binding, the environment swap, the call frame)
@@ -224,6 +227,7 @@ fn corpora_still_compile() {
         ("selector_lists.scss", SELECTOR_LISTS),
         ("module_calls.scss", MODULE_CALLS),
         ("large_map_literal.scss", LARGE_MAP_LITERAL),
+        ("each_map.scss", EACH_MAP),
         ("user_functions.scss", USER_FUNCTIONS),
     ] {
         let css = compile(source, &diagnostics_live(name))
@@ -353,6 +357,13 @@ fn large_map_literal_with_url_silent(bencher: Bencher<'_, '_>) {
         )
         .unwrap()
     });
+}
+
+/// Measures destructuring map entries in a stylesheet loop and a function
+/// that returns its first value. The marker checks both sums.
+#[divan::bench]
+fn each_map_with_url_silent(bencher: Bencher<'_, '_>) {
+    bencher.bench(|| compile(black_box(EACH_MAP), &diagnostics_live("each_map.scss")).unwrap());
 }
 
 /// User `@function`s and `@mixin`s, with the diagnostics live.

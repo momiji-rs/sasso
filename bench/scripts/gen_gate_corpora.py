@@ -33,6 +33,8 @@ in CI:
   gate/large_map_literal.scss    an icon table with thousands of distinct
                                  string keys and a single output rule, for the
                                  cost of constructing ordered Sass maps.
+  gate/each_map.scss             repeated iteration over a token map, including
+                                 a function returning the first value.
   gate/user_functions.scss       a design-token sheet built from its own
                                  `@function`s and `@mixin`s, with five
                                  modules `@use`d. No other corpus defines a
@@ -72,7 +74,7 @@ import json
 import sys
 from pathlib import Path
 
-GENERATOR_VERSION = 7
+GENERATOR_VERSION = 8
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO_ROOT / "bench" / "corpus" / "gate"
 
@@ -800,6 +802,40 @@ def large_map_literal() -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- corpus 10
+
+EACH_MAP_ENTRIES = 96
+EACH_MAP_PASSES = 24
+
+
+def each_map() -> str:
+    """Walk the whole token table and return from its first iteration each pass."""
+    lines = [HEADER.rstrip("\n"), "$tokens: ("]
+    for i in range(1, EACH_MAP_ENTRIES + 1):
+        lines.append(f"  token-{i}: {i},")
+    expected_sum = sum(range(1, EACH_MAP_ENTRIES + 1)) * EACH_MAP_PASSES
+    lines.extend([
+        ");",
+        "",
+        "@function first-token-value($tokens) {",
+        "  @each $name, $value in $tokens { @return $value; }",
+        "  @return null;",
+        "}",
+        "",
+        "$total: 0;",
+        "$firsts: 0;",
+        f"@for $pass from 1 through {EACH_MAP_PASSES} {{",
+        "  @each $name, $value in $tokens { $total: $total + $value; }",
+        "  $firsts: $firsts + first-token-value($tokens);",
+        "}",
+        f"@if $total == {expected_sum} and $firsts == {EACH_MAP_PASSES} {{",
+        f"  {MARKER} {{ --generated: true; }}",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------- main
 
 
@@ -811,6 +847,7 @@ def build() -> dict[str, str]:
         "selector_lists.scss": selector_lists(),
         "module_calls.scss": module_calls(),
         "large_map_literal.scss": large_map_literal(),
+        "each_map.scss": each_map(),
         "user_functions.scss": user_functions(),
     }
     for rel, text in use_graph().items():
