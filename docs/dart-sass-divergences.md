@@ -236,6 +236,16 @@ for one, where the equivalent map check recurses. Eight shapes emit a meaningles
 property value — or, through an interpolated property name, a meaningless
 property. Measured 2026-09-29.
 
+### 1.8 Extra source-map segments on empty lines in expanded USWDS
+
+Compile the pinned USWDS entry (`@forward "uswds";`, commit `95717ff`) with
+`--style=expanded --embed-source-map --embed-sources` and its packages load
+path. The CSS matches Dart Sass 1.104.1 byte for byte. All 22,776 of Dart's
+mapping segments agree at their generated coordinates. Sasso emits another 41
+segments at column zero of empty generated lines. The compressed source map
+matches byte for byte. Measured on 2026-12-10.
+[Framework entry and load path](../bench/real-world/projects.json)
+
 ## 2. Values and built-in semantics
 
 A wrong value, or a missing error, rather than a wrong message.
