@@ -1,6 +1,8 @@
 # sasso 0.22.2 編譯效能與記憶體實測
 
-**最新普通 release** 在 flagship 編譯 Bulma 為 **108.91 ms、121.91 MiB 峰值 RSS**，USWDS 為 **156.38 ms、145.11 MiB**。實際寫入 USWDS 的 CSS 與外部 source map，峰值 RSS 由 216.13 降至 172.11 MiB。16 個獨立 Bulma 入口用 16 個 worker，每批 186.77 ms、峰值 1.85 GiB。[本輪量測](#短參數呼叫變數賦值與跨模組-source-map)
+**12 月 10 日的普通 release** 在 flagship 編譯 Bulma 為 **108.91 ms、121.91 MiB 峰值 RSS**，USWDS 為 **156.38 ms、145.11 MiB**。實際寫入 USWDS 的 CSS 與外部 source map，峰值 RSS 由 216.13 降至 172.11 MiB。16 個獨立 Bulma 入口用 16 個 worker，每批 186.77 ms、峰值 1.85 GiB。[本輪量測](#短參數呼叫變數賦值與跨模組-source-map)
+
+12 月 11 日續測記錄了轉匯變數的配置、USWDS 外部 source map 和 16 個獨立入口的寫檔時間。[後續量測](perf_audit_2026-12-11.md)
 
 2026-12-10，commit `8d7658a`。以 flagship 的 Linux release CLI 為主，在 Apple M2 Max 上交叉檢查演算法與記憶體行為。所有原型分開在暫存 checkout 建置。
 
