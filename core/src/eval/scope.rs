@@ -307,36 +307,25 @@ impl<'a> Evaluator<'a> {
     /// not semi-global, a new local is created instead so a nested rule cannot
     /// silently rewrite a global.
     pub(super) fn assign(&mut self, name: &str, val: Value, span: VarSpan) {
-        if self.scopes.len() == 1 {
-            if let Some(g) = self.scopes.first_mut() {
-                g.borrow_mut().insert(name.to_string(), val);
-            }
-            if let Some(g) = self.var_spans.first_mut() {
-                g.borrow_mut().insert(name.to_string(), span);
-            }
-            return;
-        }
-        // Innermost scope index holding the variable (None if undeclared).
-        let mut index = None;
-        for (i, scope) in self.scopes.iter().enumerate().rev() {
-            if scope.borrow().contains_key(name) {
-                index = Some(i);
-                break;
+        if self.scopes.len() > 1 {
+            // A non-semi-global block shadows globals. Every other existing
+            // binding can be updated in place, including one in an outer block.
+            let skip_global = usize::from(!self.scope_semi_global.last().copied().unwrap_or(false));
+            for (i, scope) in self.scopes.iter().enumerate().skip(skip_global).rev() {
+                if let Some(slot) = scope.borrow_mut().get_mut(name) {
+                    *slot = val;
+                    if let Some(frame) = self.var_spans.get(i) {
+                        rebind(&mut frame.borrow_mut(), name, span);
+                    }
+                    return;
+                }
             }
         }
-        let in_semi_global = self.scope_semi_global.last().copied().unwrap_or(false);
-        let target = match index {
-            Some(0) if !in_semi_global => self.scopes.len() - 1,
-            Some(i) => i,
-            None => self.scopes.len() - 1,
-        };
-        if let Some(scope) = self.scopes.get_mut(target) {
-            scope.borrow_mut().insert(name.to_string(), val);
+        if let Some(scope) = self.scopes.last() {
+            scope.borrow_mut().insert(name.to_owned(), val);
         }
-        // The span frame is the same index in the parallel chain (dart writes
-        // `_variables[index]` and `_variableNodes[index]` together).
-        if let Some(frame) = self.var_spans.get_mut(target) {
-            frame.borrow_mut().insert(name.to_string(), span);
+        if let Some(frame) = self.var_spans.last() {
+            frame.borrow_mut().insert(name.to_owned(), span);
         }
     }
 
