@@ -293,6 +293,8 @@ programs; only what it prints differs.
 | input | dart-sass 1.104.1 | sasso |
 |---|---|---|
 | a stray `}` after a complete rule | `unmatched "}".` | `unexpected "}"` |
+| `@function f($x) { @return $x; } a { v: f(6 / 2); }` | emits `v: 3` and a `[slash-div]` warning at `6 / 2` | emits the same CSS with empty stderr. Measured with the 1.104.1 CLI in expanded and compressed mode on 2026-12-10 |
+| `@use "a" as *; @use "b" as *; p { x: f(); }` with a public `f()` in both modules | labels both `@use` declarations `includes function` and the call `function use` | reports the same ambiguity and root stack frame, with a single caret at the start of the call. Measured with the 1.104.1 CLI in expanded and compressed mode on 2026-12-10 |
 | `red(#abcdef, 1)` | `Only 1 argument allowed, but 2 were passed.` | the same error, preceded by a `[global-builtin]` deprecation warning |
 | `@mixin m($x )` included with no argument | `Missing argument $x .` — dart takes the name from the parameter's own span text, which swallowed the trailing space | `Missing argument $x.` |
 | `map.get(1, a)` ([#230](https://github.com/momiji-rs/sasso/issues/230)) | `$map: 1 is not a map.` | `` $map: 1 is not a map for `map-get`. `` — a suffix dart never writes, naming the global spelling even for a module call. Seven members; `map.merge`/`remove`/`deep-merge` go through the sibling helper and already match. Measured 2026-09-29 |
