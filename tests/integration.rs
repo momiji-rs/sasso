@@ -4171,6 +4171,34 @@ shadow.$accent-color: 3;
     );
 }
 
+/// The first import inherits the defining variable's span. Reimporting the
+/// same forward preserves the importer's intervening assignment and its span.
+/// Captured in both output styles with Dart Sass 1.104.1 on 2026-12-11.
+#[test]
+fn imported_forwarded_variables_preserve_definition_spans() {
+    let importer = MemImporter(HashMap::from([
+        ("leaf".into(), "$x: 1px;\n".into()),
+        ("facade".into(), "@forward \"leaf\" as a-*;\n".into()),
+    ]));
+    let src = r#"@import "facade";
+.before { v: $a-x; }
+$a-x: 7px;
+@import "facade";
+.after { v: $a-x; }
+"#;
+    for (style, mappings) in [
+        (OutputStyle::Expanded, "AACA;EAAU,GCDN;;;ADIJ;EAAS,GAFH"),
+        (OutputStyle::Compressed, "AACA,UCDI,IDIJ,SAFM"),
+    ] {
+        let opts = Options::default()
+            .with_style(style)
+            .with_url("entry.scss")
+            .with_importer(&importer);
+        let result = sasso::compile_with_source_map(src, &opts).unwrap();
+        assert_eq!(result.source_map.mappings, mappings);
+    }
+}
+
 /// dart-sass 1.104.1 on 2026-12-10. A second forward to the same home
 /// refreshes the value that a subsequent legacy import brings into scope.
 #[test]

@@ -4539,15 +4539,24 @@ impl<'a> Evaluator<'a> {
                                         // forward from a DIFFERENT module
                                         // overrides it (sass/dart-sass#888).
                                         let src_ptr = Rc::as_ptr(&origin.module) as usize;
-                                        match self.forwarded_globals.get(&k) {
-                                            Some(prev) if *prev == src_ptr => {
-                                                g.entry(k).or_insert(val);
-                                            }
-                                            _ => {
-                                                self.forwarded_globals.insert(k.clone(), src_ptr);
-                                                g.insert(k, val);
+                                        let previous = self.forwarded_globals.get(&k);
+                                        if previous == Some(&src_ptr) && g.contains_key(&k) {
+                                            continue;
+                                        }
+                                        if let Some(frame) = self.var_spans.first() {
+                                            // A new global import inherits the source node of its
+                                            // forwarded variable. An existing user binding keeps
+                                            // its own definition; a different forward replaces it.
+                                            if previous.is_some() || !g.contains_key(&k) {
+                                                if let Some(span) = origin.module.var_span(&origin.name) {
+                                                    frame.borrow_mut().insert(k.clone(), span);
+                                                } else {
+                                                    frame.borrow_mut().remove(&k);
+                                                }
                                             }
                                         }
+                                        self.forwarded_globals.insert(k.clone(), src_ptr);
+                                        g.insert(k, val);
                                     }
                                 }
                             } else {
