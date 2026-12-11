@@ -72,6 +72,11 @@ fn parse_with_syntax(src: &str, syntax: Syntax) -> Result<crate::ast::Stylesheet
 /// callee's arglist; comma otherwise).
 type EvaledArgs = (Vec<Value>, Vec<(String, Value)>, ListSep);
 
+/// Bulma's user-function calls all fit in three positional slots, as do
+/// over 97% of USWDS's (flagship, 2026-12-10). Retain at most one such buffer
+/// pair per evaluator, including when an embedder uses the system allocator.
+const REUSABLE_POSITIONAL_ARGS: usize = 3;
+
 /// Definition spans for the values in an [`EvaledArgs`], parallel to its
 /// positional and keyword vectors (dart `ArgumentResults.positionalNodes` /
 /// `namedNodes`). Binding a parameter to an argument copies the matching span
@@ -1109,6 +1114,8 @@ pub(crate) struct Evaluator<'a> {
     /// entry and freeing them on exit (#260's analysis put the swap at ~1,140
     /// instructions a call).
     chain_pool: Vec<scope::ChainBufs>,
+    /// Empty positional value and source-span buffers from a completed binding.
+    positional_bufs: (Vec<Value>, Vec<VarSpan>),
     /// The same for the definition-span frames, which are pushed in lockstep
     /// with `scopes` when a source map is being built.
     span_pool: Vec<SpanScope>,
@@ -1913,6 +1920,7 @@ impl<'a> Evaluator<'a> {
             scope_semi_global: vec![true],
             scope_pool: Vec::new(),
             chain_pool: Vec::new(),
+            positional_bufs: Default::default(),
             span_pool: Vec::new(),
             css_buf: String::new(),
             options,

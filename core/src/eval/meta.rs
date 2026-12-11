@@ -769,7 +769,7 @@ impl<'a> Evaluator<'a> {
                     .bind_evaled_into_scope(
                         &callable.def.params,
                         (pos_args, named, ListSep::Comma),
-                        &ArgSpans::default(),
+                        ArgSpans::default(),
                         &super::control_flow::declared(&callable),
                     )
                     .and_then(|()| {

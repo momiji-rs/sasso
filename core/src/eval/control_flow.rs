@@ -150,7 +150,14 @@ impl<'a> Evaluator<'a> {
         // Explicit positional args are gathered first; positionals spread from
         // a `...` splat are appended after them, so `f([1, 2]..., 3)` binds
         // `3` before `1, 2` (matching dart-sass's misplaced-rest behaviour).
-        let mut explicit_pos = Vec::with_capacity(args.len());
+        // Only the parameter binder returns its buffers. Builtins take
+        // ownership of their evaluated arguments.
+        let (mut explicit_pos, mut explicit_pos_spans) = if want_spans {
+            std::mem::take(&mut self.positional_bufs)
+        } else {
+            Default::default()
+        };
+        explicit_pos.reserve_exact(args.len());
         let mut splat_pos = Vec::new();
         let mut keyword: Vec<(String, Value)> = Vec::new();
         let mut seen_named = false;
@@ -159,8 +166,9 @@ impl<'a> Evaluator<'a> {
         // evaluate.dart:3812-3824). Every element a splat expands to gets the
         // SPLAT EXPRESSION's own span, not a per-element one — dart fills the
         // whole run with `restNodeForSpan` (evaluate.dart:3851).
-        let mut explicit_pos_spans: Vec<VarSpan> =
-            Vec::with_capacity(if track_spans { args.len() } else { 0 });
+        if track_spans {
+            explicit_pos_spans.reserve_exact(args.len());
+        }
         let mut splat_pos_spans: Vec<VarSpan> = Vec::new();
         let mut keyword_spans: Vec<(String, VarSpan)> = Vec::new();
         // A splatted list's separator survives into the callee's rest arglist
@@ -290,10 +298,10 @@ impl<'a> Evaluator<'a> {
         &mut self,
         params: &ParamList,
         evaled: EvaledArgs,
-        spans: &ArgSpans,
+        mut spans: ArgSpans,
         decl: &Declared<'_>,
     ) -> Result<(), Error> {
-        let (positional, keyword_vec, rest_sep) = evaled;
+        let (mut positional, keyword_vec, rest_sep) = evaled;
         let mut keyword: HashMap<String, Value> = HashMap::default();
         let mut keyword_order: Vec<(String, String)> = Vec::new();
         for (n, v) in keyword_vec {
@@ -329,7 +337,7 @@ impl<'a> Evaluator<'a> {
             // block.
             return Err(self.error_at_call(msg));
         }
-        let mut pos_iter = positional.into_iter().enumerate();
+        let mut pos_iter = positional.drain(..).enumerate();
         for param in &params.params {
             let (val, span) = if let Some((i, v)) = pos_iter.next() {
                 (v, spans.positional(i))
@@ -358,7 +366,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some(rest) = &params.rest {
-            let remaining: Vec<Value> = pos_iter.map(|(_, v)| v).collect();
+            let remaining = pos_iter.by_ref().map(|(_, v)| v).collect();
             let kw: Vec<(Value, Value)> = keyword_order
                 .iter()
                 .filter_map(|(norm, _)| {
@@ -377,7 +385,7 @@ impl<'a> Evaluator<'a> {
                 sc.borrow_mut().insert(
                     rest.clone(),
                     Value::List(List {
-                        items: remaining.into(),
+                        items: remaining,
                         sep: rest_sep,
                         bracketed: false,
                         keywords: Some(kw),
@@ -431,6 +439,15 @@ impl<'a> Evaluator<'a> {
                 return Err(self.error_at_call_with_declaration(msg, decl));
             }
         }
+        drop(pos_iter);
+        // A nested argument can complete another binding while this buffer
+        // is checked out. Keep one small buffer per evaluator.
+        if positional.capacity() <= REUSABLE_POSITIONAL_ARGS
+            && self.positional_bufs.0.capacity() < positional.capacity()
+        {
+            spans.positional.clear();
+            self.positional_bufs = (positional, spans.positional);
+        }
         Ok(())
     }
 
@@ -454,7 +471,7 @@ impl<'a> Evaluator<'a> {
         let saved = call.map(|(pos, len)| self.enter_call(pos, len, Rc::clone(&func.frame_name)));
         let saved_env = self.enter_callable(func);
         let result = self
-            .bind_evaled_into_scope(&func.def.params, evaled, &arg_spans, &declared(func))
+            .bind_evaled_into_scope(&func.def.params, evaled, arg_spans, &declared(func))
             .and_then(|()| {
                 // A function body is not a mixin body: `meta.content-exists()`
                 // called from a function (even one invoked by a mixin) errors.
@@ -760,7 +777,7 @@ impl<'a> Evaluator<'a> {
         // frame, recorded by the caller, already names this file).
         let saved_env = self.enter_callable(mixin);
         let result = self
-            .bind_evaled_into_scope(&mixin.def.params, evaled, &arg_spans, &declared(mixin))
+            .bind_evaled_into_scope(&mixin.def.params, evaled, arg_spans, &declared(mixin))
             .and_then(|()| {
                 self.content_stack.push(content_block);
                 self.in_mixin.push(true);
@@ -941,7 +958,7 @@ impl<'a> Evaluator<'a> {
             .bind_evaled_into_scope(
                 &callable.def.params,
                 (pos_args, named, ListSep::Comma),
-                &ArgSpans::default(),
+                ArgSpans::default(),
                 &declared(&callable),
             )
             .and_then(|()| {
@@ -1018,7 +1035,7 @@ impl<'a> Evaluator<'a> {
             (Some(p), Some((evaled, spans))) => self.bind_evaled_into_scope(
                 p,
                 evaled,
-                &spans,
+                spans,
                 // A `using (…)` clause has no `name(params)` declaration to
                 // point back at; dart reports these against the call alone.
                 &Declared {
