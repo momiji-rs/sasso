@@ -18,7 +18,7 @@ pub(super) fn resolve_forwarded_builtin(module: &Module, member: &str) -> Option
 /// `sass:math`).
 pub(super) fn resolve_forwarded_builtin_var(module: &Module, member: &str) -> Option<(String, String)> {
     resolve_forwarded(module, member, ForwardKind::Var, |m, b| {
-        crate::builtins::module_var(m, b, Pos::NONE).is_ok()
+        crate::builtins::module_variable_names(m).contains(&b)
     })
 }
 
@@ -33,7 +33,7 @@ fn resolve_forwarded(
     kind: ForwardKind,
     owns: impl Fn(&str, &str) -> bool,
 ) -> Option<(String, String)> {
-    let member = member.replace('_', "-");
+    let member = normalize_var_name(member);
     for fb in &module.forwarded_builtins {
         let Some(bare) = member.strip_prefix(fb.prefix()) else {
             continue;
@@ -1192,36 +1192,40 @@ impl<'a> Evaluator<'a> {
         if self.star_modules.is_empty() && self.star_user_modules.is_empty() {
             return Vec::new();
         }
-        let name = name.replace('_', "-");
+        let canonical = normalize_var_name(name);
+        let name = canonical.as_ref();
         let mut hits: Vec<(String, String)> = Vec::new();
         for m in self.star_modules.iter() {
             let owns = match kind {
-                MemberKind::Function => crate::builtins::module_has_member(m, &name),
-                MemberKind::Variable => crate::builtins::module_var(m, &name, Pos::NONE).is_ok(),
-                MemberKind::Mixin => is_builtin_mixin(m, &name),
+                MemberKind::Function => crate::builtins::module_has_member(m, name),
+                MemberKind::Variable => crate::builtins::module_variable_names(m).contains(&name),
+                MemberKind::Mixin => is_builtin_mixin(m, name),
             };
-            let hit = (m.to_string(), name.clone());
-            if owns && !hits.contains(&hit) {
-                hits.push(hit);
+            if owns && !hits.iter().any(|(owner, bare)| owner == m && bare == name) {
+                hits.push((m.to_string(), name.to_owned()));
             }
         }
-        for m in self.star_user_modules.iter() {
+        for m in self
+            .star_user_modules
+            .iter()
+            .filter(|m| !m.forwarded_builtins.is_empty())
+        {
             // A module's OWN member shadows the built-in it forwards under the
             // same name — `@forward "sass:string"` beside `@function index` is
             // that module's `index`, namespaced and starred alike — so the
             // forwarded one is not a second member competing for the name.
             let own = match kind {
-                MemberKind::Function => m.function(&name).is_some(),
-                MemberKind::Variable => m.var(&name).is_some(),
-                MemberKind::Mixin => m.mixin(&name).is_some(),
+                MemberKind::Function => m.function(name).is_some(),
+                MemberKind::Variable => m.var(name).is_some(),
+                MemberKind::Mixin => m.mixin(name).is_some(),
             };
             if own {
                 continue;
             }
             let found = match kind {
-                MemberKind::Function => resolve_forwarded_builtin(m, &name),
-                MemberKind::Variable => resolve_forwarded_builtin_var(m, &name),
-                MemberKind::Mixin => resolve_forwarded_builtin_mixin(m, &name),
+                MemberKind::Function => resolve_forwarded_builtin(m, name),
+                MemberKind::Variable => resolve_forwarded_builtin_var(m, name),
+                MemberKind::Mixin => resolve_forwarded_builtin_mixin(m, name),
             };
             if let Some(hit) = found {
                 if !hits.contains(&hit) {

@@ -209,25 +209,25 @@ impl<'a> Evaluator<'a> {
                 Some(v) => Ok(v.without_slash()),
                 None => {
                     // A user module variable exposed unprefixed via `@use … as *`.
-                    let star_hits: Vec<Value> = if is_private_member(name) {
-                        Vec::new()
+                    let mut variables = self.star_user_modules.iter().filter_map(|m| m.var(name));
+                    let value = if is_private_member(name) {
+                        None
                     } else {
-                        self.star_user_modules
-                            .iter()
-                            .filter_map(|m| m.var(name))
-                            .collect()
+                        variables.next()
                     };
                     // A built-in module variable exposed unprefixed the same
                     // way (`$pi` from `sass:math`, directly or through a user
                     // module that forwards it) competes for the same bare name.
                     let builtin_hits = self.star_builtin_hits(name, MemberKind::Variable);
-                    if star_hits.len() + builtin_hits.len() > 1 {
+                    if (value.is_some() && variables.next().is_some())
+                        || usize::from(value.is_some()) + builtin_hits.len() > 1
+                    {
                         return Err(Error::at(
                             "This variable is available from multiple global modules.",
                             *pos,
                         ));
                     }
-                    if let Some(v) = star_hits.into_iter().next() {
+                    if let Some(v) = value {
                         return Ok(v.without_slash());
                     }
                     if let Some((owner, bare)) = builtin_hits.into_iter().next() {
