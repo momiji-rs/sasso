@@ -37,10 +37,10 @@ in CI:
                                  a function returning the first value.
   gate/user_functions.scss       a design-token sheet built from its own
                                  `@function`s and `@mixin`s, with five
-                                 modules `@use`d. No other corpus defines a
-                                 single `@function`, so the user-callable path
-                                 (argument binding, the environment swap, the
-                                 call frame) was measured nowhere.
+                                 modules `@use`d. Exercises local function and
+                                 mixin calls alongside rule generation.
+  gate/forwarded_functions/**    namespaced calls through a forwarding module,
+                                 with fixed, defaulted, and rest arguments.
   gate/star_forward/**           large modules reached through `@forward` and
                                  several `@use ... as *`, the shape of a design
                                  system such as uswds: a variable is looked up
@@ -74,7 +74,7 @@ import json
 import sys
 from pathlib import Path
 
-GENERATOR_VERSION = 8
+GENERATOR_VERSION = 9
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO_ROOT / "bench" / "corpus" / "gate"
 
@@ -593,12 +593,6 @@ USER_FUNCTION_SCALE = [
 def user_functions() -> str:
     """A token sheet whose values come from its own functions and mixins.
 
-    Every other corpus calls built-ins, and none defines a `@function`. A user
-    callable takes a different path: its arguments bind into a fresh scope, the
-    body runs against the environment the callable captured, and the call
-    pushes a diagnostics frame. Each of those is per-call work, and none of it
-    showed up in any benchmark.
-
     The shapes are the ones a real token sheet uses: default and named
     arguments, a local variable, an `@if`, functions calling functions, and a
     mixin taking `@content`. Five modules are `@use`d because the environment a
@@ -836,6 +830,38 @@ def each_map() -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- corpus 11
+
+
+def forwarded_functions() -> dict[str, str]:
+    """Call a public module's forwarded user functions 1,024 times."""
+    passes = 256
+    expected = sum(2 * i + (i + 3) + (i + 4) + (i + 2) for i in range(1, passes + 1))
+    return {
+        "_units.scss": HEADER + """@use "sass:list";
+
+$offset: 3;
+@function scale($step, $factor) { @return $step * $factor; }
+@function offset($step, $amount: $offset) { @return $step + $amount; }
+@function last($step, $extras...) { @return $step + list.nth($extras, -1); }
+""",
+        "_api.scss": HEADER + '@forward "units" as token-*;\n',
+        "entry.scss": HEADER + "\n".join([
+            '@use "api";',
+            "",
+            "$total: 0;",
+            f"@for $i from 1 through {passes} {{",
+            "  $total: $total + api.token-scale($i, 2) + api.token-offset($i)",
+            "          + api.token-offset($i, 4) + api.token-last($i, 1, 2);",
+            "}",
+            f"@if $total == {expected} {{",
+            f"  {MARKER} {{ --generated: true; }}",
+            "}",
+            "",
+        ]),
+    }
+
+
 # --------------------------------------------------------------------- main
 
 
@@ -854,6 +880,8 @@ def build() -> dict[str, str]:
         files["use_graph/" + rel] = text
     for rel, text in star_forward().items():
         files["star_forward/" + rel] = text
+    for rel, text in forwarded_functions().items():
+        files["forwarded_functions/" + rel] = text
     for rel, text in extend_modules().items():
         files["extend_modules/" + rel] = text
     return files

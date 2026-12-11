@@ -111,6 +111,13 @@ const STAR_FORWARD_URL: &str = concat!(
     "/bench/corpus/gate/star_forward/entry.scss"
 );
 
+/// Fixed, defaulted, and variadic user functions exported by a forwarding module.
+const FORWARDED_FUNCTIONS_ENTRY: &str = include_str!("../bench/corpus/gate/forwarded_functions/entry.scss");
+const FORWARDED_FUNCTIONS_URL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/bench/corpus/gate/forwarded_functions/entry.scss"
+);
+
 /// The same forwarded settings graph with 24 extensions visible in each module.
 const RULE_FREE_EXTEND_ENTRY: &str = include_str!("../bench/corpus/gate/star_forward/extensions.scss");
 const RULE_FREE_EXTEND_URL: &str = concat!(
@@ -242,6 +249,7 @@ fn corpora_still_compile() {
         (USE_GRAPH_ENTRY_URL, USE_GRAPH_ENTRY),
         (USE_GRAPH_REDUNDANT_URL, USE_GRAPH_REDUNDANT),
         (STAR_FORWARD_URL, STAR_FORWARD_ENTRY),
+        (FORWARDED_FUNCTIONS_URL, FORWARDED_FUNCTIONS_ENTRY),
         (RULE_FREE_EXTEND_URL, RULE_FREE_EXTEND_ENTRY),
         (EXTEND_MODULES_URL, EXTEND_MODULES_ENTRY),
     ] {
@@ -427,6 +435,16 @@ fn star_forward_with_url_silent(bencher: Bencher<'_, '_>) {
         let importer = use_graph_importer();
         let opts = diagnostics_live(STAR_FORWARD_URL).with_importer(&importer);
         compile(black_box(STAR_FORWARD_ENTRY), &opts).unwrap()
+    });
+}
+
+/// Bind user-function arguments through a namespaced `@forward` on each call.
+#[divan::bench]
+fn forwarded_functions_with_url_silent(bencher: Bencher<'_, '_>) {
+    bencher.bench(|| {
+        let importer = use_graph_importer();
+        let opts = diagnostics_live(FORWARDED_FUNCTIONS_URL).with_importer(&importer);
+        compile(black_box(FORWARDED_FUNCTIONS_ENTRY), &opts).unwrap()
     });
 }
 
