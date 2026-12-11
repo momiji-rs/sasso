@@ -69,12 +69,11 @@ impl<'a> Evaluator<'a> {
     pub(super) fn bind_each(&mut self, vars: &[String], source: &Value, index: usize, span: VarSpan) {
         let item = match source {
             Value::Map(map) => {
-                let (key, value) = &map.entries[index];
+                let entry = &map.entries[index];
                 if vars.len() == 1 {
-                    // A single variable can observe the whole space-separated pair.
-                    let pair = List::new([key.clone(), value.clone()], ListSep::Space, false);
-                    self.set_local(&vars[0], Value::List(pair), span);
+                    self.set_local(&vars[0], Value::from_map_entry(entry), span);
                 } else {
+                    let (key, value) = entry;
                     self.set_local(&vars[0], key.clone(), span);
                     self.set_local(&vars[1], value.clone(), span);
                     for name in &vars[2..] {
@@ -88,6 +87,16 @@ impl<'a> Evaluator<'a> {
         };
         if vars.len() == 1 {
             self.set_local(&vars[0], item.clone(), span);
+        } else if let Value::Map(map) = item {
+            // A map inside the outer list destructures into its first pairs.
+            for (i, name) in vars.iter().enumerate() {
+                let pair = map
+                    .entries
+                    .get(i)
+                    .map(Value::from_map_entry)
+                    .unwrap_or(Value::Null);
+                self.set_local(name, pair, span);
+            }
         } else {
             let fields = match item {
                 Value::List(list) => &*list.items,

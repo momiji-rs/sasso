@@ -1303,6 +1303,11 @@ pub(crate) struct ModernColor {
 }
 
 impl Value {
+    /// An entry as observed when a Sass map is treated as a list.
+    pub(crate) fn from_map_entry((key, value): &(Value, Value)) -> Self {
+        Self::List(List::new([key.clone(), value.clone()], ListSep::Space, false))
+    }
+
     /// Serialize as it would appear in a CSS declaration value, into `out`.
     ///
     /// This is the primitive for every caller that already has a buffer — a

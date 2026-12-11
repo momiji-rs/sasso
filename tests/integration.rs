@@ -2297,6 +2297,30 @@ fn at_for_loop() {
     );
 }
 
+/// dart-sass 1.104.1, measured 2026-12-10. A map used as one list element
+/// supplies its pairs when the loop destructures that element.
+#[test]
+fn each_nested_map_destructures_into_pairs() {
+    let source = r#"@use "sass:meta";
+$map: (("a", "b"): (x: 1), z: null);
+a {
+  @each $first, $next, $missing in ($map,) {
+    fields: meta.inspect($first) meta.inspect($next) meta.inspect($missing);
+  }
+  @each $entry in ($map,) { whole: meta.type-of($entry); }
+  @each $key, $value in $map { direct: meta.type-of($key) meta.type-of($value); }
+}
+"#;
+    let expected = r#"a {
+  fields: ("a", "b") (x: 1) z null null;
+  whole: map;
+  direct: list map;
+  direct: string null;
+}
+"#;
+    assert_eq!(css(source), expected);
+}
+
 /// Measured with dart-sass 1.104.1 on 2026-12-10. Both statement and function
 /// loops observe the original map even if the body reassigns the source.
 #[test]

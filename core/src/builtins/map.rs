@@ -425,13 +425,7 @@ fn fn_nth(pos_args: &[Value], named: &[(String, Value)], pos: Pos) -> Result<Val
         ));
     }
     let zero_based = if index > 0 { index - 1 } else { len + index } as usize;
-    let (k, v) = entries[zero_based].clone();
-    Ok(Value::List(List {
-        items: vec![k, v].into(),
-        sep: ListSep::Space,
-        bracketed: false,
-        keywords: None,
-    }))
+    Ok(Value::from_map_entry(&entries[zero_based]))
 }
 
 #[cfg(test)]
