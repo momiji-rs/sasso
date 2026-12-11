@@ -11,12 +11,20 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-11
+
+Sasso uses less memory on large module graphs and compiles four framework
+entries faster. On Linux x86-64, compared with 0.22.2, warm compilation took
+34% less time for USWDS, 15% less for Bulma, 10% less for Bootstrap, and 73%
+less for Font Awesome. Writing USWDS CSS with an external source map reduced
+peak RSS from 514 to 136 MiB and took 36% less time.
+[Benchmark inputs, measurements and methodology](https://github.com/momiji-rs/sasso/blob/v0.22.3/bench/perf_audit_2026-12-11.md)
+
 ### Performance
 
 - Star imports skip unrelated modules when resolving a member. Modules share
   forwarded variable origins and release temporary hash buckets while building
   large export tables. Source maps follow a variable to its defining module.
-
 - Namespaced and forwarded user functions and mixins enter their defining
   scope directly. Repeated calls reuse short positional argument buffers,
   and assignments update an existing variable during scope lookup.
@@ -56,13 +64,19 @@ Conformance is tracked separately as a ratchet against the official
   evaluating their right-hand side.
 - Source maps preserve the defining location of a forwarded variable brought
   into global scope by a legacy import and the location of a subsequent override.
-
 - Source maps retain caller variable definitions after a module function or
   mixin returns, including calls that invoke a content block.
 - Destructuring a map nested inside a list with `@each` binds its ordered
   key/value pairs to successive variables, matching Dart Sass.
 - Map equality involving NaN now matches Dart Sass when `map.deep-merge`
   receives an empty operand or `map.deep-remove` misses its final key.
+
+### Known issue
+
+- On Linux, `--watch` can recompile unrelated entries if a directory scan
+  observes an editor's temporary file during an atomic save. This also
+  occurs in 0.22.2.
+  [Watch mode measurements](https://github.com/momiji-rs/sasso/blob/v0.22.3/docs/dart-sass-divergences.md#5-cli-watch-mode)
 
 ## [0.22.2] - 2026-12-10
 
@@ -4507,7 +4521,8 @@ real-world SCSS byte-identically to dart-sass.
 - Distribution: CLI binary (prebuilt via cargo-dist), library crate, and a
   zero-dependency WebAssembly build published to npm as `@momiji-rs/sasso`.
 
-[Unreleased]: https://github.com/momiji-rs/sasso/compare/v0.22.2...HEAD
+[Unreleased]: https://github.com/momiji-rs/sasso/compare/v0.22.3...HEAD
+[0.22.3]: https://github.com/momiji-rs/sasso/compare/v0.22.2...v0.22.3
 [0.22.2]: https://github.com/momiji-rs/sasso/compare/v0.22.1...v0.22.2
 [0.22.1]: https://github.com/momiji-rs/sasso/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/momiji-rs/sasso/compare/v0.21.0...v0.22.0
