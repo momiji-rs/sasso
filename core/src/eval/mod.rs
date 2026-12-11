@@ -2017,13 +2017,18 @@ impl<'a> Evaluator<'a> {
         if self.current_url_stamp != 0 {
             return self.current_url_stamp;
         }
-        let next = self.file_ids.len() as u32 + 1;
-        let key = self.current_path().to_string();
-        let id = *self.file_ids.entry(key).or_insert(next);
-        if id == next && self.diag_enabled() {
-            let url = Rc::clone(&self.current_url);
-            self.file_diag.push((url, Rc::clone(&self.current_source)));
-        }
+        let path = self.current_path();
+        let id = if let Some(&id) = self.file_ids.get(path) {
+            id
+        } else {
+            let id = self.file_ids.len() as u32 + 1;
+            self.file_ids.insert(path.to_string(), id);
+            if self.diag_enabled() {
+                let url = Rc::clone(&self.current_url);
+                self.file_diag.push((url, Rc::clone(&self.current_source)));
+            }
+            id
+        };
         self.current_url_stamp = id;
         id
     }
