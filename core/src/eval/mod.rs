@@ -1534,25 +1534,30 @@ impl Module {
         if let Some(origin) = self.var_origin(name) {
             return origin.module.var(&origin.name);
         }
-        let vars = self.vars.borrow();
+        self.local_var(&self.vars.borrow(), name).cloned()
+    }
+
+    /// Every public variable has an entry in the module's global table,
+    /// including a forwarded name whose live value resides in another module.
+    fn local_var<'a>(&self, vars: &'a HashMap<String, Value>, name: &str) -> Option<&'a Value> {
         if let Some(v) = vars.get(name) {
-            return Some(v.clone());
+            return Some(v);
         }
         let norm = normalize_var_name(name);
         // With every key canonical, `normalize(k) == norm` IS `k == norm`, so
         // the scan below is one lookup. It used to run on every miss, and a
         // lookup through `@use … as *` misses in each module it asks before the
         // one that has the variable: uswds spent a third of a compile here.
-        if self.vars_canonical(&vars) {
+        if self.vars_canonical(vars) {
             return if norm == name {
                 None
             } else {
-                vars.get(norm.as_ref()).cloned()
+                vars.get(norm.as_ref())
             };
         }
         vars.iter()
             .find(|(k, _)| normalize_var_name(k) == norm)
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v)
     }
 
     /// Definition span of a public variable, following the same read origin
@@ -1613,6 +1618,17 @@ impl Module {
             .find(|(k, _)| normalize_var_name(k) == norm)
             .map(|(_, origin)| origin)
     }
+    /// Writes pass through local read shadows at every level of a forward.
+    /// Each origin points to a module that finished loading before this one.
+    fn variable_write_target<'a>(&'a self, name: &'a str) -> (&'a Module, &'a str) {
+        let (mut module, mut name) = (self, name);
+        while let Some(origin) = module.var_write_origin(name) {
+            module = &origin.module;
+            name = &origin.name;
+        }
+        (module, name)
+    }
+
     /// The defining module of a forwarded function/mixin.
     fn fn_origin(&self, name: &str) -> Option<Rc<Module>> {
         if let Some(m) = self.fn_origins.get(name) {

@@ -246,6 +246,18 @@ segments at column zero of empty generated lines. The compressed source map
 matches byte for byte. Measured on 2026-12-10.
 [Framework entry and load path](../bench/real-world/projects.json)
 
+### 1.9 Variable views across forwards and legacy imports
+
+Measured on 2026-12-11 with the Dart Sass 1.104.1 CLI in expanded and compressed mode, with and without an external source map.
+
+| Input | Dart Sass 1.104.1 | sasso |
+|---|---|---|
+| Star both `sass:math` and a facade that forwards it and declares its own `$pi: 7` | Both views have one writing module. Reads use the first star's value. A global write reports an immutable built-in. | Treats the two views as ambiguous. |
+| Forward two facades that expose the same original variable, where one facade declares a local read shadow | Accepts the combined forward | Rejects it as a duplicate variable |
+| Import a facade with `@import`, then assign to the original module's variable | A bare read in the importer sees the new value | Reads the snapshot taken at import |
+| Declare a variable before the first legacy import of a same-named forward, then emit its value | The CSS and source map use the forwarded definition | The CSS uses the forwarded definition and the map points to the earlier local declaration |
+| Configure a module's starred variable with a non-null value using `@use … with` or `@forward … with` | Maps the value to the configuring expression | Emits the configured CSS with the value's mapping segment omitted |
+
 ## 2. Values and built-in semantics
 
 A wrong value, or a missing error, rather than a wrong message.
@@ -302,6 +314,8 @@ programs; only what it prints differs.
 
 | input | dart-sass 1.104.1 | sasso |
 |---|---|---|
+| Two distinct starred variables are ambiguous on read, write, or inspection | Labels the use site and both imports | Reports the ambiguity at the use site. Measured in both CLI output styles on 2026-12-11. |
+| `ns.$member: value !global` with an unknown namespace | Rejects the flag at parse time | Reports the unknown namespace during evaluation. Measured with Dart Sass 1.104.1 on 2026-12-11. |
 | a stray `}` after a complete rule | `unmatched "}".` | `unexpected "}"` |
 | `@function f($x) { @return $x; } a { v: f(6 / 2); }` | emits `v: 3` and a `[slash-div]` warning at `6 / 2` | emits the same CSS with empty stderr. Measured with the 1.104.1 CLI in expanded and compressed mode on 2026-12-10 |
 | `@use "a" as *; @use "b" as *; p { x: f(); }` with a public `f()` in both modules | labels both `@use` declarations `includes function` and the call `function use` | reports the same ambiguity and root stack frame, with a single caret at the start of the call. Measured with the 1.104.1 CLI in expanded and compressed mode on 2026-12-10 |
@@ -427,6 +441,7 @@ needs the same table and is
 
 ## Deliberately not followed
 
+- **A nested `!global` write to an ambiguous starred variable.** The pinned Dart Sass 1.104.1 CLI exits 255 with an internal exception before evaluating the right-hand side. Sasso evaluates it, then reports the ambiguity as a compile error with exit 65. Measured with a warning-emitting right-hand side on 2026-12-11.
 - **`learn.css` in the Lichess corpus.** An extender that reaches a placeholder
   through two chains is listed twice by dart (`.w, .w`), and which duplicate
   survives depends on `ExtensionStore` bookkeeping order. We emit it once.

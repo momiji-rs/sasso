@@ -13,6 +13,10 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Star imports skip unrelated modules when resolving a member. Modules share
+  forwarded variable origins and release temporary hash buckets while building
+  large export tables. Source maps follow a variable to its defining module.
+
 - Namespaced and forwarded user functions and mixins enter their defining
   scope directly. Repeated calls reuse short positional argument buffers,
   and assignments update an existing variable during scope lookup.
@@ -45,6 +49,13 @@ Conformance is tracked separately as a ratchet against the official
   from 13.2 to 4.3 ms. A new CodSpeed case builds a 2,048-entry icon map.
 
 ### Fixed
+
+- Starred variable imports recognize multiple paths to the same writing module.
+  Assignments and configuration follow that module through prefixed re-exports
+  and local read shadows. Guarded assignments check the visible value before
+  evaluating their right-hand side.
+- Source maps preserve the defining location of a forwarded variable brought
+  into global scope by a legacy import and the location of a subsequent override.
 
 - Source maps retain caller variable definitions after a module function or
   mixin returns, including calls that invoke a content block.

@@ -4137,6 +4137,102 @@ fn a_removed_sass_color_member_is_reached_by_every_dispatch_path() {
     );
 }
 
+/// Captured with Dart Sass 1.104.1 on 2026-12-11. Both facades expose
+/// `$p-x` from the same module but refer to different original variables.
+/// The first star import supplies the binding, including its live span.
+#[test]
+fn starred_forwards_pick_the_first_binding_from_one_module() {
+    let importer = MemImporter(HashMap::from([
+        ("origin".into(), "$x: red;\n$p-x: green;\n".into()),
+        ("plain".into(), "@forward 'origin' show $p-x;\n".into()),
+        ("wide".into(), "@forward 'origin' as p-* show $p-x;\n".into()),
+    ]));
+    let source = r#"@use 'plain' as *;
+@use 'wide' as *;
+@use 'origin';
+.first { color: $p-x; }
+origin.$p-x: blue;
+.change { color: $p-x; }
+$p-x: purple;
+.last { first: origin.$x; second: origin.$p-x; }
+"#;
+    let opts = Options::default().with_url("entry.scss").with_importer(&importer);
+    let result = sasso::compile_with_source_map(source, &opts).unwrap();
+    assert_eq!(
+        result.css,
+        ".first {\n  color: green;\n}\n\n.change {\n  color: blue;\n}\n\n.last {\n  first: red;\n  second: purple;\n}"
+    );
+    assert_eq!(
+        result.source_map.mappings,
+        "AAGA;EAAS,OCFH;;;ADIN;EAAU,OADG;;;AAGb;EAAQ,OCPJ;EDOsB,QADpB"
+    );
+}
+
+/// A prefixed re-export can read a local shadow and still write through to
+/// the original module. Measured with Dart Sass 1.104.1 on 2026-12-11.
+#[test]
+fn starred_forward_with_a_local_shadow_keeps_both_origins() {
+    let importer = MemImporter(HashMap::from([
+        ("origin".into(), "$x: red;\n".into()),
+        ("shadow".into(), "@forward 'origin';\n$x: orange;\n".into()),
+        ("api".into(), "@forward 'shadow' as a-*;\n".into()),
+    ]));
+    let source = r#"@use 'api' as *;
+@use 'api';
+@use 'origin';
+.before { color: $a-x; }
+$a-x: blue;
+.after { public: api.$a-x; from-star: $a-x; upstream: origin.$x; }
+"#;
+    let opts = Options::default().with_url("entry.scss").with_importer(&importer);
+    let result = sasso::compile_with_source_map(source, &opts).unwrap();
+    assert_eq!(
+        result.css,
+        ".before {\n  color: orange;\n}\n\n.after {\n  public: orange;\n  from-star: orange;\n  upstream: blue;\n}"
+    );
+    assert_eq!(
+        result.source_map.mappings,
+        "AAGA;EAAU,OCFN;;;ADIJ;EAAS,QCJL;EDIuB,WCJvB;EDIwC,UADtC"
+    );
+}
+
+/// Guarded global writes skip their RHS. Regular writes evaluate it before
+/// mutability or conflicting-source checks. Dart Sass 1.104.1, 2026-12-11.
+#[test]
+fn starred_builtin_and_ambiguous_writes_preserve_evaluation_order() {
+    let importer = MemImporter(HashMap::from([
+        ("fwd".into(), "@forward 'sass:math' show $pi;".into()),
+        ("user".into(), "$pi: 7;".into()),
+    ]));
+    let opts = Options::default().with_importer(&importer);
+    let source = r#"@use 'sass:math' as *;
+@use 'fwd' as *;
+$pi: $missing !default;
+.global { v: $pi; }
+.local { $pi: 8; v: $pi; }
+"#;
+    assert_eq!(
+        compile(source, &opts).unwrap(),
+        ".global {\n  v: 3.1415926536;\n}\n\n.local {\n  v: 8;\n}"
+    );
+    for (stmt, msg) in [
+        ("$pi: 8;", "Cannot modify built-in variable."),
+        ("$pi: $missing;", "Undefined variable."),
+        ("@use 'user' as *; $pi: $missing;", "Undefined variable."),
+        (
+            "@use 'user' as *; $pi: 8;",
+            "This variable is available from multiple global modules.",
+        ),
+        (
+            "@use 'user' as *; $pi: $missing !default;",
+            "This variable is available from multiple global modules.",
+        ),
+    ] {
+        let err = compile(&format!("@use 'fwd' as *; {stmt}"), &opts).unwrap_err();
+        assert_eq!(err.message, msg, "{stmt}");
+    }
+}
+
 #[test]
 fn forwarded_members_share_their_defining_module_across_diamond_paths() {
     // Captured with dart-sass 1.104.1 on 2026-12-10. A diamond re-exports
@@ -4196,6 +4292,91 @@ $a-x: 7px;
             .with_importer(&importer);
         let result = sasso::compile_with_source_map(src, &opts).unwrap();
         assert_eq!(result.source_map.mappings, mappings);
+    }
+}
+
+/// A namespaced guard reads the public shadow, then a write follows forwards
+/// to the defining module. Captured with Dart Sass 1.104.1 on 2026-12-11.
+#[test]
+fn namespaced_forward_guards_read_the_public_value_before_assigning() {
+    let importer = MemImporter(HashMap::from([
+        ("home".into(), "$empty: null;\n$full: red;\n".into()),
+        (
+            "shadow".into(),
+            "@forward 'home' as ui-*;\n$ui-empty: orange;\n$ui-full: null;\n".into(),
+        ),
+        (
+            "api".into(),
+            "@forward 'shadow';\n@forward 'sass:math' as m-* show $m-pi;\n".into(),
+        ),
+    ]));
+    let opts = Options::default().with_importer(&importer);
+    let source = r#"@use 'api';
+@use 'home';
+@use 'sass:math';
+api.$ui-empty: $missing !default;
+api.$ui-full: blue !default;
+api.$m-pi: $missing !default;
+math.$pi: $missing !default;
+.result {
+  upstream-empty: home.$empty;
+  upstream-full: home.$full;
+  public-empty: api.$ui-empty;
+  public-full: api.$ui-full;
+  constant: api.$m-pi;
+}
+"#;
+    assert_eq!(
+        compile(source, &opts).unwrap(),
+        ".result {\n  upstream-full: blue;\n  public-empty: orange;\n  constant: 3.1415926536;\n}"
+    );
+    for (statement, message, col) in [
+        ("api.$m-pi: 8;", "Cannot modify built-in variable.", 1),
+        ("math.$pi: 8;", "Cannot modify built-in variable.", 1),
+        ("api.$m-pi: $missing;", "Undefined variable.", 12),
+        ("math.$missing: 8;", "Undefined variable.", 1),
+        (
+            "absent.$x: $missing !default;",
+            "There is no module with the namespace \"absent\".",
+            1,
+        ),
+        ("absent.$x: $missing;", "Undefined variable.", 12),
+    ] {
+        let source = format!("@use 'api';\n@use 'home';\n@use 'sass:math';\n{statement}\n");
+        let error = compile(&source, &opts).unwrap_err();
+        assert_eq!(
+            (error.message.as_str(), error.line, error.col),
+            (message, 4, col),
+            "{statement}"
+        );
+    }
+}
+
+/// Dart Sass 1.104.1, 2026-12-11. Top-level configuration updates an
+/// existing star-imported variable through either kind of configuration.
+#[test]
+fn configuration_writes_through_a_starred_forward() {
+    let importer = MemImporter(HashMap::from([
+        ("leaf".into(), "$x: red;\n".into()),
+        ("facade".into(), "@forward 'leaf' as ui-*;\n".into()),
+        (
+            "module".into(),
+            "@use 'facade' as *;\n$ui-x: fallback !default;\n.module { v: $ui-x; }\n".into(),
+        ),
+        (
+            "configured".into(),
+            "@forward 'module' with ($ui-x: blue !default);\n".into(),
+        ),
+    ]));
+    let opts = Options::default().with_importer(&importer);
+    for source in [
+        "@use 'module' with ($ui-x: blue);\n@use 'leaf';\n.root { v: leaf.$x; }\n",
+        "@use 'configured';\n@use 'leaf';\n.root { v: leaf.$x; }\n",
+    ] {
+        assert_eq!(
+            compile(source, &opts).unwrap(),
+            ".module {\n  v: blue;\n}\n\n.root {\n  v: blue;\n}"
+        );
     }
 }
 

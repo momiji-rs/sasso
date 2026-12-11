@@ -208,30 +208,8 @@ impl<'a> Evaluator<'a> {
                 // `without_slash` consumes it, so a second clone is wasted.
                 Some(v) => Ok(v.without_slash()),
                 None => {
-                    // A user module variable exposed unprefixed via `@use … as *`.
-                    let mut variables = self.star_user_modules.iter().filter_map(|m| m.var(name));
-                    let value = if is_private_member(name) {
-                        None
-                    } else {
-                        variables.next()
-                    };
-                    // A built-in module variable exposed unprefixed the same
-                    // way (`$pi` from `sass:math`, directly or through a user
-                    // module that forwards it) competes for the same bare name.
-                    let builtin_hits = self.star_builtin_hits(name, MemberKind::Variable);
-                    if (value.is_some() && variables.next().is_some())
-                        || usize::from(value.is_some()) + builtin_hits.len() > 1
-                    {
-                        return Err(Error::at(
-                            "This variable is available from multiple global modules.",
-                            *pos,
-                        ));
-                    }
-                    if let Some(v) = value {
-                        return Ok(v.without_slash());
-                    }
-                    if let Some((owner, bare)) = builtin_hits.into_iter().next() {
-                        return crate::builtins::module_var(&owner, &bare, *pos);
+                    if let Some(variable) = self.star_variable(name, *pos)? {
+                        return Ok(variable.value(name, *pos)?.without_slash());
                     }
                     // The caret covers `$name` (the `$` plus the identifier).
                     Err(Error::at("Undefined variable.", *pos).with_length(1 + name.len()))

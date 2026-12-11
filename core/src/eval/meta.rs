@@ -51,6 +51,23 @@ pub(super) enum ModuleRef {
     Builtin(&'static str),
 }
 
+/// The public module exposing an unqualified variable at this use site.
+pub(super) enum StarVariable<'a> {
+    User(&'a Module),
+    Builtin(String, String),
+}
+
+impl StarVariable<'_> {
+    pub(super) fn value(&self, name: &str, pos: Pos) -> Result<Value, Error> {
+        match self {
+            Self::User(module) => module
+                .var(name)
+                .ok_or_else(|| Error::at("Undefined variable.", pos)),
+            Self::Builtin(owner, bare) => crate::builtins::module_var(owner, bare, pos),
+        }
+    }
+}
+
 impl<'a> Evaluator<'a> {
     /// The module a `$module` argument names: a namespace this scope has
     /// `@use`d, or a first-class module value (dart-sass 1.105, from
@@ -1090,15 +1107,7 @@ impl<'a> Evaluator<'a> {
         // A variable exposed unprefixed via `@use … as *` (or forwarded into
         // one) — from a user module or a built-in one. Exposure of two
         // DIFFERENT variables under the name is ambiguous.
-        let count = self.star_member_count(&name, MemberKind::Variable)
-            + self.star_builtin_hits(&name, MemberKind::Variable).len();
-        if count > 1 {
-            return Err(Error::at(
-                "This variable is available from multiple global modules.",
-                pos,
-            ));
-        }
-        Ok(Value::Bool(count >= 1))
+        Ok(Value::Bool(self.star_variable(&name, pos)?.is_some()))
     }
 
     /// `meta.mixin-exists($name)`: whether a mixin of that name is defined.
@@ -1176,6 +1185,42 @@ impl<'a> Evaluator<'a> {
         ))
     }
 
+    /// Dart compares the ultimate writing modules for variable identity.
+    /// Two forwards of the same module may expose different read shadows or
+    /// differently prefixed names. The first matching view supplies the value.
+    pub(super) fn star_variable(&self, name: &str, pos: Pos) -> Result<Option<StarVariable<'_>>, Error> {
+        if is_private_member(name) {
+            return Ok(None);
+        }
+        let mut users = self
+            .star_user_modules
+            .iter()
+            .filter(|m| m.local_var(&m.vars.borrow(), name).is_some());
+        let first = users.next();
+        let mut builtins = self.star_builtin_hits(name, MemberKind::Variable).into_iter();
+        let builtin = builtins.next();
+        let ambiguous = || Error::at("This variable is available from multiple global modules.", pos);
+        if let Some(first) = first {
+            if builtin.is_some() {
+                return Err(ambiguous());
+            }
+            if let Some(second) = users.next() {
+                let home = first.variable_write_target(name).0;
+                if std::iter::once(second)
+                    .chain(users)
+                    .any(|m| !std::ptr::eq(m.variable_write_target(name).0, home))
+                {
+                    return Err(ambiguous());
+                }
+            }
+            return Ok(Some(StarVariable::User(first)));
+        }
+        if builtins.next().is_some() {
+            return Err(ambiguous());
+        }
+        Ok(builtin.map(|(owner, bare)| StarVariable::Builtin(owner, bare)))
+    }
+
     /// Every built-in member a `name` written unprefixed reaches through a
     /// `@use … as *` — a built-in module starred directly, or a user module
     /// starred that re-exports one with `@forward "sass:…"` (under whatever
@@ -1216,7 +1261,7 @@ impl<'a> Evaluator<'a> {
             // forwarded one is not a second member competing for the name.
             let own = match kind {
                 MemberKind::Function => m.function(name).is_some(),
-                MemberKind::Variable => m.var(name).is_some(),
+                MemberKind::Variable => m.local_var(&m.vars.borrow(), name).is_some(),
                 MemberKind::Mixin => m.mixin(name).is_some(),
             };
             if own {
@@ -1245,7 +1290,7 @@ impl<'a> Evaluator<'a> {
         self.star_user_modules
             .iter()
             .filter(|m| match kind {
-                MemberKind::Variable => m.var(name).is_some(),
+                MemberKind::Variable => m.local_var(&m.vars.borrow(), name).is_some(),
                 MemberKind::Mixin => m.mixin(name).is_some(),
                 MemberKind::Function => m.function(name).is_some(),
             })
