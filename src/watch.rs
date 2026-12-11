@@ -145,8 +145,7 @@ impl Stamp {
     /// A directory judged by what is in it EXCEPT the given names.
     ///
     /// No mtime and no length: ours moved both, so neither can answer the
-    /// question. What is left is the entry set, which our own writes are
-    /// taken out of and nobody else's are.
+    /// question. Compare the possible import names after excluding our own writes.
     fn of_dir_minus(dir: &Path, ours: &[std::ffi::OsString]) -> Stamp {
         let Some(digest) = entry_set(dir, ours) else {
             return Stamp::MISSING;
@@ -160,14 +159,31 @@ impl Stamp {
     }
 }
 
-/// FNV-1a of the names in a directory, `ours` left out, or `None` when it
-/// cannot be listed.
+/// FNV-1a of names that can affect filesystem import resolution, excluding
+/// our own outputs. An explicitly named CLI input is watched by its own stamp.
 fn entry_set(dir: &Path, ours: &[std::ffi::OsString]) -> Option<u64> {
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut names: Vec<std::ffi::OsString> = entries
+    let mut names: Vec<_> = entries
         .flatten()
-        .map(|e| e.file_name())
-        .filter(|n| !ours.contains(n))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if ours.contains(&name) {
+                return None;
+            }
+            // FsImporter looks for .scss, .sass and .css files, including
+            // partials. Other regular files (e.g. an editor's .swp) cannot
+            // satisfy a lookup. Directories of any name can supply an index,
+            // including through a symlink. Keep uncertain types as well.
+            // A case-insensitive volume can also match non-ASCII suffixes
+            // (e.g. APFS resolves 'x.scss' to 'x.ſcſs').
+            let stylesheet = name.to_string_lossy().rsplit_once('.').is_some_and(|(_, ext)| {
+                !ext.is_ascii()
+                    || ["scss", "sass", "css"]
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(e))
+            });
+            (stylesheet || !entry.file_type().is_ok_and(|ty| ty.is_file())).then_some(name)
+        })
         .collect();
     names.sort();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -229,42 +245,21 @@ fn subsecond_is_fine(subsec_nanos: u32) -> bool {
 
 /// FNV-1a over what makes this path different from itself a moment ago.
 ///
-/// For a FILE that is its bytes. For a DIRECTORY it is the sorted names it
-/// contains — `fs::read` cannot read a directory at all, so digesting one as
-/// if it were a file returned 0 every time and left a coarse-clock directory
-/// with three fields that never move. That is the half of the watch that
-/// notices a dependency ARRIVING, so it has to be the half that works: a
-/// directory's own mtime is the only other signal, and on a filesystem that
-/// keeps whole seconds two entries created in one second are one mtime.
-///
-/// Names, not their metadata: a file's own contents are watched through its
-/// own stamp, and what a directory is asked here is only "is the same set of
-/// things in you".
+/// For a file this covers its bytes. For a directory it covers the sorted
+/// names that can affect import resolution. On a filesystem with whole-second
+/// timestamps, this detects a new import even if the previous one arrived in
+/// the same second. A loaded file's own stamp covers edits to its contents.
 fn digest_of(path: &Path, is_dir: bool) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut eat = |bytes: &[u8]| {
-        for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x1000_0000_01b3);
-        }
-    };
     if is_dir {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return 0;
-        };
-        // Sorted, because `read_dir` promises no order and an unstable one
-        // would read as a change on every sweep.
-        let mut names: Vec<std::ffi::OsString> = entries.flatten().map(|e| e.file_name()).collect();
-        names.sort();
-        for n in names {
-            eat(n.to_string_lossy().as_bytes());
-            eat(b"\0");
-        }
-    } else {
-        let Ok(bytes) = std::fs::read(path) else {
-            return 0;
-        };
-        eat(&bytes);
+        return entry_set(path, &[]).unwrap_or(0);
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
     }
     h
 }
@@ -298,9 +293,8 @@ pub(crate) struct Snapshot {
     /// On Lichess's tree that is 56 entries sharing one directory, for a save
     /// to one of them (#198).
     ///
-    /// So an mtime that moved is checked against this, once, and only a
-    /// different set of names is a change. It is read only when the stamp
-    /// already differs, so a sweep of an idle tree lists nothing.
+    /// When an mtime moves, a different set of possible imports is a change.
+    /// A sweep of an idle tree lists nothing.
     entries: BTreeMap<PathBuf, Option<u64>>,
 }
 
@@ -911,11 +905,15 @@ mod tests {
         // twice for one save.
         std::fs::write(dir.join("_a.scss"), "$a: 999;\n").unwrap();
         let after_edit = digest_of(&dir, true);
+        // A directory of any name can provide an _index.scss.
+        std::fs::create_dir(dir.join("theme.bundle")).unwrap();
+        let with_directory = digest_of(&dir, true);
         std::fs::remove_dir_all(&dir).ok();
 
         assert_ne!(empty, one, "a file appeared");
         assert_ne!(one, two, "another file appeared");
         assert_eq!(two, after_edit, "editing a file is not a directory change");
+        assert_ne!(after_edit, with_directory, "a directory appeared");
         // Reading a directory as a file is where this started.
         assert_eq!(digest_of(&std::env::temp_dir(), false), 0);
     }
@@ -1057,6 +1055,33 @@ mod tests {
         let seen = s.changed(Stamp::of);
         std::fs::remove_dir_all(&dir).ok();
         assert!(seen, "a dependency arrived and the directory was ours");
+    }
+
+    /// On Linux, Dart Sass 1.104.1 recompiles only the saved entry when a
+    /// poll falls between creating the swapfile and renaming it (2026-12-11).
+    #[test]
+    fn a_swapfile_visible_during_a_poll_leaves_the_directory_unchanged() {
+        let dir = std::env::temp_dir().join(format!("sasso-swapfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("c.scss");
+        let tmp = dir.join(".c.scss.swp");
+        let output = dir.join("c.css");
+        std::fs::write(&entry, "a{}").unwrap();
+        std::fs::write(&output, "").unwrap();
+        for ours in [&[][..], std::slice::from_ref(&output)] {
+            let mut snapshot = Snapshot::default();
+            snapshot.follow([(entry.clone(), stamp_of(1))], [dir.clone()], ours, |_| {
+                stamp_of(1)
+            });
+            std::fs::write(&tmp, "a{b:c}").unwrap();
+            // Drive directory and file stamps separately, independent of the
+            // filesystem's mtime resolution.
+            let changes = snapshot.changes(|path| if path == dir { stamp_of(2) } else { stamp_of(1) });
+            assert!(changes.is_empty(), "{changes:?}");
+            std::fs::rename(&tmp, &entry).unwrap();
+            assert_eq!(snapshot.changes(|_| stamp_of(3)), std::slice::from_ref(&entry));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An atomic save — write a temporary file, rename it over the original —

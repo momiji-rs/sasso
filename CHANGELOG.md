@@ -11,6 +11,11 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+### Fixed
+
+- The native and JavaScript CLIs now avoid recompiling unrelated entries when
+  `--watch` sees an editor swapfile during an atomic save.
+
 ## [0.22.3] - 2026-12-11
 
 Sasso uses less memory on large module graphs and compiles four framework
