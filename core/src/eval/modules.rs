@@ -1709,9 +1709,24 @@ impl<'a> Evaluator<'a> {
         {
             let mut vars = vars_scope.borrow_mut();
             let mut spans = var_spans_scope.borrow_mut();
+            let count = forwarded.vars.len();
+            let empty = vars.is_empty();
             // Reinsert the snapshots in their original traversal order. A later
             // forward can expose this table's order in its first conflict error.
             for (k, (value, origin)) in forwarded.vars {
+                if empty && count >= 32 && vars.len() == vars.capacity() && vars.len() < count / 2 {
+                    {
+                        let _paused = crate::arena::pause();
+                        vars.reserve(1);
+                    }
+                    // Keep only intermediate buffers on System. The final table
+                    // may be captured by a cycle of module closures. If std
+                    // grows past the expected doubling, move it into the arena
+                    // before publishing the scope.
+                    if vars.capacity() >= count {
+                        *vars = vars.clone();
+                    }
+                }
                 if let std::collections::hash_map::Entry::Vacant(e) = vars.entry(k.clone()) {
                     e.insert(value);
                     if let Some(sp) = forwarded.var_spans.get(&k) {
