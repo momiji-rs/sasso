@@ -2241,6 +2241,74 @@ fn if_function_is_lazy() {
     );
 }
 
+/// Captured with dart-sass 1.104.1. Positional expressions run in the caller
+/// before binding; a default sees earlier parameters and the defining module.
+#[test]
+fn user_function_arguments_keep_evaluation_order_and_scope() {
+    let importer = MemImporter(HashMap::from([
+        ("palette".into(), "$theme: module; @function paint($a, $b, $c) { @return ($a, $b, $c); } @function choose($a, $b: $theme) { @return ($a, $b); }".into()),
+        ("facade".into(), "@forward 'palette' as f-*;".into()),
+    ]));
+    let source = r#"@use 'facade' as api;
+$theme: caller;
+$n: 0;
+@function next() { $n: $n + 1 !global; @return $n; }
+@function local($a, $b: $a, $c: $b) { @return ($a, $b, $c); }
+.a {
+  local: local(next(), next(), next());
+  defaults: local(next());
+  cross: api.f-paint($theme, next(), next());
+  context: api.f-choose($theme);
+  named: local(next(), $c: next(), $b: next());
+}
+"#;
+    let css = compile(source, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(
+        css,
+        r#".a {
+  local: 1, 2, 3;
+  defaults: 4, 4, 4;
+  cross: caller, 5, 6;
+  context: caller, module;
+  named: 7, 9, 8;
+}"#
+    );
+}
+
+/// Captured with dart-sass 1.104.1. The caller and module bind the same name
+/// on different lines. Both a module function and @content restore the spans
+/// needed to map the next declaration to the right file and position.
+#[test]
+fn caller_variable_spans_survive_module_functions_and_content() {
+    let importer = MemImporter(HashMap::from([(
+        "box".into(),
+        r#"$color: blue;
+@function f($a) { @return $a; }
+@mixin m { x: 1; }
+@mixin with-content { inside: $color; @content; after: $color; }
+"#
+        .into(),
+    )]));
+    let source = r#"@use "box";
+$color: red;
+.a {
+  x: box.f(1);
+  color: $color;
+  @include box.with-content { from-content: $color; }
+  color: $color;
+}
+"#;
+    let result = sasso::compile_with_source_map(
+        source,
+        &Options::default().with_url("in.scss").with_importer(&importer),
+    )
+    .unwrap();
+    assert_eq!(
+        result.source_map.mappings,
+        "AAEA;EACE;EACA,OAHM;ECEc,QAHd;EDKsB,cAJtB;ECEwC,OAHxC;EDMN,OALM"
+    );
+}
+
 /// Captured with dart-sass 1.104.1 on 2026-12-10. Builtins evaluate
 /// arguments left to right, and the legacy if() evaluates one branch.
 #[test]

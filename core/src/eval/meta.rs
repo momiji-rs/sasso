@@ -137,10 +137,9 @@ impl<'a> Evaluator<'a> {
                 return Err(Error::at("Undefined function.".to_string(), pos).with_length(length));
             }
             if let Some(func) = module.function(member) {
-                // A forwarded function executes in its DEFINING module's
-                // environment (its body closes over that module's globals).
-                let exec = module.fn_origin(member).unwrap_or(module);
-                return self.call_user_module_function(&exec, &func, args, Some((pos, length)));
+                // The captured callable already owns its definition's lexical
+                // scopes, namespaces and file, including through a forward.
+                return self.call_function(&func, args, Some((pos, length)));
             }
             // Fall back to a built-in re-exported by this module via @forward.
             // Its errors report against the call, like a direct built-in's.
@@ -1324,55 +1323,5 @@ impl<'a> Evaluator<'a> {
         let v = crate::builtins::call_module(&owner, &bare, &pos_args, &named, pos)?;
         self.emit_color_function_deprecation(&bare, Some(&owner), pos, length, &pos_args, &named);
         Ok(Some(v.without_slash()))
-    }
-
-    /// Call a user module's function in the module's own environment: bind the
-    /// arguments in the caller's context, then swap in the module's globals/
-    /// functions/mixins/used-modules so the body resolves against the module.
-    pub(super) fn call_user_module_function(
-        &mut self,
-        module: &Rc<Module>,
-        func: &Rc<UserCallable>,
-        args: &[CallArg],
-        call: Option<(Pos, usize)>,
-    ) -> Result<Value, Error> {
-        let (evaled, arg_spans) = self.eval_call_args_spanned(args)?;
-        let saved_member = call.map(|(pos, len)| self.enter_call(pos, len, Rc::clone(&func.frame_name)));
-        let saved = self.enter_module(module);
-        // The function's own defining file beats the module handed to us (a
-        // multi-hop `@forward` can name another module).
-        // The captured tables beat the module's own: a multi-hop `@forward`
-        // can hand us a module whose namespaces differ from the file that
-        // DEFINED the function (uswds `units()` reaching `sass:meta`).
-        let saved_env = self.enter_callable(func);
-        let result = self
-            .bind_evaled_into_scope(
-                &func.def.params,
-                evaled,
-                &arg_spans,
-                &super::control_flow::declared(func),
-            )
-            .and_then(|()| {
-                // A function body is not a mixin body: `meta.content-exists()`
-                // called from a module function (even one a mixin with a
-                // content block invokes) errors, as on the direct-call path.
-                self.in_mixin.push(false);
-                let r = self.run_fn_body(&func.def.body);
-                self.in_mixin.pop();
-                r
-            })
-            .map_err(|e| self.finalize_error(e));
-        self.leave_callable(saved_env);
-        self.leave_module(saved);
-        if let Some(saved_member) = saved_member {
-            self.leave_call(saved_member);
-        }
-        match result? {
-            Some(v) => Ok(v.without_slash()),
-            None => Err(Error::unpositioned(format!(
-                "Function {}() did not @return a value.",
-                func.def.name
-            ))),
-        }
     }
 }

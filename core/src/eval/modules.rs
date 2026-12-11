@@ -2245,6 +2245,7 @@ impl<'a> Evaluator<'a> {
         // module.vars without an explicit copy-back.
         let _ = &saved.write_back;
         self.scopes = saved.scopes;
+        self.var_spans = saved.var_spans;
         self.scope_semi_global = saved.scope_semi_global;
         self.functions = saved.functions;
         self.mixins = saved.mixins;

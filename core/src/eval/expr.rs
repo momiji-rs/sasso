@@ -584,23 +584,22 @@ impl<'a> Evaluator<'a> {
                 // name, so ONE ambiguity check covers them, and it runs before
                 // the arguments are evaluated: a call that resolves to nothing
                 // must not warn about what is inside it.
-                let star_user: Vec<(Rc<Module>, Rc<UserCallable>)> = if facts.private {
-                    Vec::new()
-                } else {
-                    self.star_user_modules
-                        .iter()
-                        .filter_map(|m| m.function(name).map(|f| (Rc::clone(m), f)))
-                        .collect()
-                };
+                let mut functions = self
+                    .star_user_modules
+                    .iter()
+                    .filter_map(|module| module.function(name));
+                let function = if facts.private { None } else { functions.next() };
                 let star_builtin = self.star_builtin_hits(canonical, MemberKind::Function);
-                if star_user.len() + star_builtin.len() > 1 {
+                if (function.is_some() && functions.next().is_some())
+                    || usize::from(function.is_some()) + star_builtin.len() > 1
+                {
                     return Err(Error::at(
                         "This function is available from multiple global modules.".to_string(),
                         *pos,
                     ));
                 }
-                if let Some((m, f)) = star_user.into_iter().next() {
-                    return self.call_user_module_function(&m, &f, args, Some((*pos, *length)));
+                if let Some(f) = function {
+                    return self.call_function(&f, args, Some((*pos, *length)));
                 }
                 let via_star = star_builtin.into_iter().next();
                 // A bare `calc()` reaches here as a plain call (the parser only

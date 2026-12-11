@@ -41,6 +41,8 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Fixed
 
+- Source maps retain caller variable definitions after a module function or
+  mixin returns, including calls that invoke a content block.
 - Destructuring a map nested inside a list with `@each` binds its ordered
   key/value pairs to successive variables, matching Dart Sass.
 - Map equality involving NaN now matches Dart Sass when `map.deep-merge`
