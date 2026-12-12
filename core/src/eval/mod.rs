@@ -3512,7 +3512,7 @@ impl<'a> Evaluator<'a> {
                     // global scope when every enclosing scope is semi-global),
                     // while a freshly declared variable stays local to the
                     // branch (dart-sass `visitIf`).
-                    for branch in branches {
+                    for branch in branches.iter() {
                         let take = match &branch.cond {
                             None => true,
                             Some(c) => self.eval_expr(c)?.is_truthy(),
@@ -4737,7 +4737,7 @@ fn collect_global_var_decls(stmts: &[Stmt], out: &mut Vec<String>) {
             Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => out.push(v.name.clone()),
             Stmt::Rule(r) => collect_global_var_decls(&r.body, out),
             Stmt::If(branches) => {
-                for b in branches {
+                for b in branches.iter() {
                     collect_global_var_decls(&b.body, out);
                 }
             }
@@ -5288,7 +5288,7 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
             // They preserve the enclosing `in_style_rule` flag.
             Stmt::If(branches) => {
                 let inner = ctx.with(enter_control(scope));
-                for b in branches {
+                for b in branches.iter() {
                     validate_decl_scope(&b.body, inner)?;
                 }
             }

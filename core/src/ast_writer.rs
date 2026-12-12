@@ -451,7 +451,7 @@ fn walk_stmt(stmt: &Stmt, out: &mut Found) {
         }
         Stmt::Comment(pieces, _) => walk_template(pieces, out),
         Stmt::If(branches) => {
-            for b in branches {
+            for b in branches.iter() {
                 if let Some(c) = &b.cond {
                     walk_expr(c, out);
                 }
@@ -539,7 +539,7 @@ fn walk_stmt(stmt: &Stmt, out: &mut Found) {
 }
 
 fn walk_params(params: &ParamList, out: &mut Found) {
-    for p in &params.params {
+    for p in params.params.iter() {
         if let Some(d) = &p.default {
             walk_expr(d, out);
         }
@@ -595,18 +595,18 @@ fn walk_expr(e: &Expr, out: &mut Found) {
             walk_args(&f.args, out);
         }
         Expr::List { items, .. } => {
-            for item in items {
+            for item in items.iter() {
                 walk_expr(item, out);
             }
         }
         Expr::Map(pairs) => {
-            for (k, v) in pairs {
+            for (k, v) in pairs.iter() {
                 walk_expr(k, out);
                 walk_expr(v, out);
             }
         }
         Expr::ModernIf(clauses) => {
-            for c in clauses {
+            for c in clauses.iter() {
                 if let Some(cond) = &c.condition {
                     walk_cond(cond, out);
                 }

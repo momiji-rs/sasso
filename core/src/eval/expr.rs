@@ -279,7 +279,7 @@ impl<'a> Evaluator<'a> {
                 bracketed,
             } => {
                 let mut vals = Vec::with_capacity(items.len());
-                for it in items {
+                for it in items.iter() {
                     vals.push(self.eval_expr(it)?);
                 }
                 Ok(Value::List(List {
@@ -298,7 +298,7 @@ impl<'a> Evaluator<'a> {
                 const STRING_INDEX_THRESHOLD: usize = 32;
                 let mut resolved: Vec<(Value, Value)> = Vec::with_capacity(entries.len());
                 let mut string_keys = crate::fxhash::FxHashSet::default();
-                for (k, v) in entries {
+                for (k, v) in entries.iter() {
                     let key = self.eval_expr(k)?.without_slash();
                     let val = self.eval_expr(v)?;
                     let duplicate = match &key {
@@ -467,7 +467,7 @@ impl<'a> Evaluator<'a> {
                     ));
                 }
                 let mut parts: Vec<String> = Vec::with_capacity(f.args.len());
-                for a in &f.args {
+                for a in f.args.iter() {
                     // As on the ordinary plain-CSS call path: the result is a
                     // STRING, and dart builds one with the default style
                     // whatever the output style is.
@@ -520,7 +520,7 @@ impl<'a> Evaluator<'a> {
                     && !args.iter().any(|a| a.splat || a.name.is_some())
                 {
                     let mut parts: Vec<String> = Vec::with_capacity(args.len());
-                    for a in args {
+                    for a in args.iter() {
                         // The call becomes a STRING here, and dart builds that
                         // string with the default style whatever the output
                         // style is — so `rgb(0.5, 2, 3)` keeps its zero and its

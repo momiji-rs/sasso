@@ -825,7 +825,7 @@ impl<'a> Evaluator<'a> {
 pub(super) fn check_keyframes_body(body: &[Stmt]) -> Result<(), Error> {
     for stmt in body {
         if let Stmt::Rule(frame) = stmt {
-            for inner in &frame.body {
+            for inner in frame.body.iter() {
                 if let Stmt::Rule(inner) = inner {
                     return Err(Error::at(
                         "Style rules may not be used within keyframe blocks.",

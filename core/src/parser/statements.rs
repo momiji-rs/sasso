@@ -461,7 +461,7 @@ impl Parser {
                         return Err(Error::unpositioned("expected \":\"."));
                     }
                     Stmt::If(branches) => {
-                        for b in branches {
+                        for b in branches.iter() {
                             reject_rules_in(&b.body)?;
                         }
                     }

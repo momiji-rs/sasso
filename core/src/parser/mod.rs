@@ -365,7 +365,7 @@ fn reject_at_rules_in(stmts: &[Stmt]) -> Result<(), Error> {
                 return Err(Error::unpositioned("This at-rule is not allowed here."));
             }
             Stmt::If(branches) => {
-                for b in branches {
+                for b in branches.iter() {
                     reject_at_rules_in(&b.body)?;
                 }
             }
