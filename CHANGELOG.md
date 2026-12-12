@@ -11,6 +11,19 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+### Performance
+
+- Compacted core AST and evaluator output types (`Stmt` 280 → 80 B, `Expr` 104
+  → 32 B, `TplPiece` 104 → 16 B, `CallArg` 152 → 64 B, `Param` 144 → 56 B,
+  `Pos` 16 → 8 B, `OutNode`/`OutItem` 104 → 88 B), added an inline single-literal
+  `Template::Lit` representation, moved immutable AST lists to exact-length
+  `Box<[T]>`, and backed parser lists/templates/identifiers with reusable
+  off-arena scratch buffers. On macOS arm64 (6 interleaved ABBA rounds), peak
+  memory footprint fell 16.8% on Bootstrap (−7.9 MiB), 37.1% on Font Awesome
+  (−5.9 MiB), 16.5% on USWDS (−20.8 MiB), and 9.4% on Bulma (−11.2 MiB), with
+  wall time improving 2.0–8.3% across the four frameworks and 18.0% on the
+  2,048-entry `large_map_literal` gate corpus.
+
 ## [0.23.0] - 2026-12-11
 
 Fixes Linux `--watch` recompiling unrelated entries during editor atomic saves

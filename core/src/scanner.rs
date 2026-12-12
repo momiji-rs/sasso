@@ -5,19 +5,30 @@
 //! characters directly rather than over a fixed token stream. This
 //! cursor is the shared primitive it builds on.
 
-/// A 1-based source position.
+/// A 1-based source position. Stored as `u32` (matching `SrcLines` and
+/// `VarSpan`) so `Pos` is 8 bytes rather than 16 inside AST nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pos {
     /// 1-based line.
-    pub line: usize,
+    pub line: u32,
     /// 1-based column.
-    pub col: usize,
+    pub col: u32,
 }
 
 impl Pos {
     /// The "no position" sentinel. `line == 0` can never be a real 1-based
     /// line, so it reads unambiguously as "unknown" (the source map drops it).
     pub(crate) const NONE: Pos = Pos { line: 0, col: 0 };
+
+    /// Construct a `Pos` from `usize` line/column coordinates (saturating on
+    /// unreachable >4 GiB coordinates).
+    #[inline]
+    pub(crate) fn from_usize(line: usize, col: usize) -> Pos {
+        Pos {
+            line: line.min(u32::MAX as usize) as u32,
+            col: col.min(u32::MAX as usize) as u32,
+        }
+    }
 
     /// Whether this is a real recorded position rather than [`Pos::NONE`].
     pub(crate) fn is_known(self) -> bool {
@@ -29,8 +40,8 @@ impl Pos {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mark {
     pos: usize,
-    line: usize,
-    col: usize,
+    line: u32,
+    col: u32,
 }
 
 impl Mark {
@@ -49,8 +60,8 @@ pub(crate) struct Scanner {
     chars: Vec<char>,
     ascii: bool,
     pos: usize,
-    line: usize,
-    col: usize,
+    line: u32,
+    col: u32,
 }
 
 impl Scanner {
