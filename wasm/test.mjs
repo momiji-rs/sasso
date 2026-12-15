@@ -4658,6 +4658,42 @@ const watchPairs = (wdir, args, env = {}) => {
   return { proc, log, read, until, banner };
 };
 
+// A changes just before the first sweep checks it. B changes just AFTER
+// the same sweep checked it. Recompiling A must leave B's edit visible
+// to the following sweep, even when the two share a directory.
+{
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-between-"));
+  for (const name of ["a", "b"]) writeFileSync(join(wdir, name + ".scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "save.cjs"), `
+    const fs = require("node:fs");
+    const { basename } = require("node:path");
+    const stat = fs.statSync;
+    let stage = 0;
+    function save(file) {
+      fs.writeFileSync(file, ".after { x: 2; }");
+      fs.utimesSync(file, 2, 2);
+      stage++;
+    }
+    fs.statSync = (file, options) => {
+      if (stage === 0 && !options && basename(file) === "a.scss" && fs.existsSync("a.css") && fs.existsSync("b.css")) {
+        save(file);
+      }
+      const result = stat(file, options);
+      if (stage === 1 && options?.throwIfNoEntry === false && basename(file) === "b.scss") save(file);
+      return result;
+    };
+  `);
+  const w = watchPairs(wdir, ["--poll", "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
+    NODE_OPTIONS: "--require=./save.cjs",
+  });
+  try {
+    assert.ok(await w.until(() => w.read("a.css").includes(".after")), `A never recompiled: ${w.log.stderr}`);
+    assert.ok(await w.until(() => w.read("b.css").includes(".after")), `A swallowed B's save: ${w.log.stderr}`);
+  } finally {
+    w.proc.kill();
+  }
+}
+
 // A pair that writes another pair's INPUT: `a.scss:b.scss b.scss:out.css`.
 // One-shot mode compiles such a batch one job at a time, write included, so
 // b reads what a has just written. The watch compiled the whole round before

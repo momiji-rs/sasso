@@ -1830,18 +1830,33 @@ function runWatch(jobs, common, opts) {
     }
   };
   /** What the sweep would have seen just before a compile started. */
-  const snapshotBefore = () => {
+  const snapshotBefore = (chosen) => {
     const dirs = new Set(everyDir);
     // Read before anything else here: a file whose mtime is at or past it
     // moved after this compile began, so what the compile read cannot be
     // assumed to be what is on disk now.
     const startedAt = Date.now();
-    return {
-      startedAt,
-      stamps: new Map([...everyKnown].map((f) => [f, mtime(f)])),
-      neighbours: surveyNeighbours(dirs),
-      dirs,
-    };
+    // A partial rebuild can only acknowledge changes for its own readers.
+    // An edit to B just after the sweep checked it must survive both A's
+    // provisional run and its catch-up. Keep shared directories too: a new
+    // partial there can change B's resolution without touching a known file.
+    const keepFiles = new Set();
+    const keepDirs = new Set();
+    if (chosen.length < units.length && stamps.size) {
+      const selected = new Set(chosen);
+      for (const u of units) {
+        if (selected.has(u)) continue;
+        for (const f of u.known) keepFiles.add(f);
+        for (const d of u.dirs) keepDirs.add(d);
+      }
+    }
+    const files = new Map();
+    for (const f of everyKnown) files.set(f, keepFiles.has(f) ? stamps.get(f) : mtime(f));
+    const survey = surveyNeighbours(keepDirs.size ? [...dirs].filter((d) => !keepDirs.has(pathKey(d))) : dirs);
+    if (keepDirs.size) {
+      for (const [f, stamp] of neighbours) if (keepDirs.has(dirname(f))) survey.set(f, stamp);
+    }
+    return { startedAt, stamps: files, neighbours: survey, dirs };
   };
   const mtime = (f) => {
     try {
@@ -2130,7 +2145,7 @@ function runWatch(jobs, common, opts) {
   };
   const compileAndSettle = (chosen, provisional) => {
     // BEFORE the compiles read a single file — see `takeSnapshots`.
-    const before = polling || sawNameless ? snapshotBefore() : undefined;
+    const before = polling || sawNameless ? snapshotBefore(chosen) : undefined;
     const ran = compileAll(chosen, provisional);
     for (const r of ran) if (r.result) setKnown(r.u, r.result.loadedUrls);
     rewatch(before);
