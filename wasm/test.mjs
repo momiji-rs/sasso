@@ -4658,44 +4658,41 @@ const watchPairs = (wdir, args, env = {}) => {
   return { proc, log, read, until, banner };
 };
 
-// A changes just before the first sweep checks it. B changes after its
-// stat, or a second candidate for B's import arrives after readdir.
+// The first non-survey stat of A after startup is the sweep. The next is
+// A's pre-compile snapshot. Inject the second edit there, after the full
+// directory survey and before the partial rebuild can acknowledge it.
+const watchBetween = (wdir, a, out, first, second) => {
+  writeFileSync(join(wdir, "save.cjs"), `
+    const fs = require("node:fs");
+    const { basename } = require("node:path");
+    const stat = fs.statSync;
+    const edits = ${JSON.stringify([first, second])};
+    fs.statSync = (file, options) => {
+      if (edits.length && !options && basename(file) === "a.scss" && fs.existsSync("${out}a.css")) {
+        const [name, source] = edits.shift();
+        if (name === "_dep.sass" && !fs.readFileSync("b.css", "utf8").includes(".before")) {
+          throw new Error("missing initial B");
+        }
+        fs.writeFileSync(name, source);
+        fs.utimesSync(name, 2, 2);
+      }
+      return stat(file, options);
+    };
+  `);
+  const pairs = [`${a}:${out}a.css`, `b.scss:${out}b.css`];
+  return watchPairs(wdir, ["--poll", "--no-error-css", "-j", "1", ...pairs], {
+    NODE_OPTIONS: "--require=./save.cjs",
+  });
+};
+
 // The next sweep needs both B's old stamp and the old directory listing.
 for (const arrival of [false, true]) {
   const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-between-"));
   writeFileSync(join(wdir, "a.scss"), ".before { x: 1; }");
   writeFileSync(join(wdir, "b.scss"), arrival ? '@use "dep"; .before { x: dep.$x; }' : ".before { x: 1; }");
   if (arrival) writeFileSync(join(wdir, "_dep.scss"), "$x: 1;");
-  writeFileSync(join(wdir, "save.cjs"), `
-    const fs = require("node:fs");
-    const { basename } = require("node:path");
-    const stat = fs.statSync;
-    let stage = 0;
-    function save(file) {
-      fs.writeFileSync(file, ".after { x: 2; }");
-      fs.utimesSync(file, 2, 2);
-      stage++;
-    }
-    fs.statSync = (file, options) => {
-      if (stage === 0 && !options && basename(file) === "a.scss" && fs.existsSync("a.css") && fs.existsSync("b.css")) {
-        save(file);
-      }
-      const result = stat(file, options);
-      if (stage === 1 && options?.throwIfNoEntry === false && basename(file) === "b.scss") {
-        // readdir has already returned, so the new partial cannot be in
-        // this sweep's listing regardless of directory iteration order.
-        if (${arrival}) {
-          if (!fs.readFileSync("b.css", "utf8").includes(".before")) throw new Error("missing initial B");
-          fs.writeFileSync("_dep.sass", "$x: 2");
-          stage++;
-        } else save(file);
-      }
-      return result;
-    };
-  `);
-  const w = watchPairs(wdir, ["--poll", "--no-error-css", "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
-    NODE_OPTIONS: "--require=./save.cjs",
-  });
+  const w = watchBetween(wdir, "a.scss", "", ["a.scss", ".after { x: 2; }"],
+    arrival ? ["_dep.sass", "$x: 2"] : ["b.scss", ".after { x: 2; }"]);
   try {
     assert.ok(await w.until(() => w.read("a.css").includes(".after")), `A never recompiled: ${w.log.stderr}`);
     if (arrival) {
