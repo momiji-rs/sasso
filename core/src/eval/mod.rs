@@ -356,14 +356,11 @@ pub(crate) struct OutAtRule {
     pub name: String,
     pub prelude: String,
     pub body: Vec<OutNode>,
-    pub has_block: bool,
     /// Which dart node class this is (see [`AtRuleKind`]), which `name`
     /// cannot be asked: an interpolated `@#{"media"}` arrives here spelling
     /// `media` and is generic.
     pub kind: AtRuleKind,
-    /// Source lines (`start` = the `{` line or the statement's own line
-    /// for the `;` form, `end` = the `}` line or the same) for the
-    /// serializer's trailing-comment rule; default = disabled.
+    /// Opening and closing brace lines for the trailing-comment rule.
     pub lines: SrcLines,
 }
 
@@ -458,9 +455,15 @@ pub(crate) enum OutNode {
     Raw(String, SrcLines),
     /// A blank-line separator between top-level groups (expanded only).
     Blank,
-    /// An at-rule: `@name prelude { body }` (when `has_block`) or
-    /// `@name prelude;` (when not). The body holds the bubbled-out child
-    /// nodes; bare declarations appear as [`OutNode::AtDecl`].
+    /// `@name prelude;` fits inline. A loop can emit thousands of these
+    /// from one statement, so avoid allocating a box per iteration.
+    ChildlessAtRule {
+        name: String,
+        prelude: String,
+        lines: SrcLines,
+    },
+    /// `@name prelude { body }`, including an explicitly empty block.
+    /// Bare declarations in the body appear as [`OutNode::AtDecl`].
     AtRule(Box<OutAtRule>),
     /// A module's spliced CSS, tagged with its canonical key so the extend
     /// pass can scope extensions (dart-sass: an `@extend` affects the module's
@@ -539,12 +542,11 @@ impl OutNode {
         }
     }
 
-    /// A block or childless at-rule node (boxed payload).
+    /// An at-rule with a block.
     pub(crate) fn at_rule(
         name: String,
         prelude: String,
         body: Vec<OutNode>,
-        has_block: bool,
         kind: AtRuleKind,
         lines: SrcLines,
     ) -> OutNode {
@@ -552,18 +554,9 @@ impl OutNode {
             name,
             prelude,
             body,
-            has_block,
             kind,
             lines,
         }))
-    }
-
-    /// A childless at-rule (`@name prelude;`) — no body, no block.
-    pub(crate) fn childless_at_rule(name: String, prelude: String, lines: SrcLines) -> OutNode {
-        // A conditional group rule always has a block, so a childless
-        // at-rule is generic whatever it is called: `@#{"media"} (a: 1);`
-        // keeps the compressed space a real `@media` would drop.
-        OutNode::at_rule(name, prelude, Vec::new(), false, AtRuleKind::Generic, lines)
     }
 }
 
@@ -846,7 +839,7 @@ impl Sink<'_> {
                 css_import: false,
                 lines,
             }),
-            _ => self.push_at_rule(OutNode::childless_at_rule(name, prelude, lines)),
+            _ => self.push_at_rule(OutNode::ChildlessAtRule { name, prelude, lines }),
         }
     }
 
@@ -898,7 +891,7 @@ impl Sink<'_> {
                 OutItem::Comment(text, lines) => body.push(OutNode::Comment(text, lines)),
                 OutItem::ChildlessAtRule {
                     name, prelude, lines, ..
-                } => body.push(OutNode::childless_at_rule(name, prelude, lines)),
+                } => body.push(OutNode::ChildlessAtRule { name, prelude, lines }),
                 // A plain-CSS nested rule reaching an at-root sink becomes a
                 // top-level rule carrying its items.
                 OutItem::NestedRule(nr) => body.push(OutNode::Rule {
@@ -941,18 +934,16 @@ impl Sink<'_> {
                             },
                             OutItem::ChildlessAtRule {
                                 name, prelude, lines, ..
-                            } => OutNode::childless_at_rule(name, prelude, lines),
+                            } => OutNode::ChildlessAtRule { name, prelude, lines },
                             OutItem::NestedAtRule(inner) => OutNode::at_rule(
                                 inner.name,
                                 inner.prelude,
                                 vec![OutNode::plain_rule(Vec::new(), inner.items, SrcLines::default())],
-                                true,
                                 inner.kind,
                                 inner.lines,
                             ),
                         })
                         .collect(),
-                    true,
                     na.kind,
                     na.lines,
                 )),
@@ -5736,7 +5727,7 @@ fn push_group(out: &mut Vec<OutNode>, mut group: Vec<OutNode>) {
     // tight against them. A blank line is only inserted after a style rule (or
     // top-level declaration) that already emitted CSS.
     let prev_packs_tight = match last_eff {
-        Some(OutNode::AtRule { .. } | OutNode::Comment(..)) => true,
+        Some(OutNode::AtRule(_) | OutNode::ChildlessAtRule { .. } | OutNode::Comment(..)) => true,
         // A passed-through CSS `@import` and the remaining hoist markers (which a
         // module wrapper's last child can be) pack tight; only a group-end marker
         // forces the separator.
@@ -6124,7 +6115,6 @@ impl AtCtx {
                 "media".to_string(),
                 prelude.clone(),
                 body,
-                true,
                 AtRuleKind::Conditional,
                 SrcLines::default(),
             ),
@@ -6132,7 +6122,6 @@ impl AtCtx {
                 "supports".to_string(),
                 prelude.clone(),
                 body,
-                true,
                 AtRuleKind::Conditional,
                 SrcLines::default(),
             ),
@@ -6140,7 +6129,6 @@ impl AtCtx {
                 name.clone(),
                 prelude.clone(),
                 body,
-                true,
                 AtRuleKind::Generic,
                 SrcLines::default(),
             ),
@@ -6382,24 +6370,19 @@ fn at_body_to_items(nodes: Vec<OutNode>) -> Vec<OutItem> {
                 ri,
                 lines,
             )),
-            OutNode::AtRule(ar) => {
-                if ar.has_block {
-                    items.push(OutItem::nested_at_rule(
-                        ar.name,
-                        ar.prelude,
-                        at_body_to_items(ar.body),
-                        ar.kind,
-                        ar.lines,
-                    ));
-                } else {
-                    items.push(OutItem::ChildlessAtRule {
-                        name: ar.name,
-                        prelude: ar.prelude,
-                        css_import: false,
-                        lines: ar.lines,
-                    });
-                }
-            }
+            OutNode::ChildlessAtRule { name, prelude, lines } => items.push(OutItem::ChildlessAtRule {
+                name,
+                prelude,
+                css_import: false,
+                lines,
+            }),
+            OutNode::AtRule(ar) => items.push(OutItem::nested_at_rule(
+                ar.name,
+                ar.prelude,
+                at_body_to_items(ar.body),
+                ar.kind,
+                ar.lines,
+            )),
             OutNode::ModuleScope { nodes, .. } => items.extend(at_body_to_items(nodes)),
             // Raw passthroughs, blanks, and the control-only hoist markers carry
             // no rule-block item.
@@ -7672,10 +7655,12 @@ fn rewrite_nodes_scoped(
     // target inside a pseudo, even when no CSS is emitted. Derive the first
     // occurrence of each run. Identical registrations in the same order
     // would only set the same shared matched cells to true again.
-    let visible: Vec<_> = if nodes
-        .iter()
-        .any(|n| matches!(n, OutNode::Rule { .. } | OutNode::AtRule { .. }))
-    {
+    let visible: Vec<_> = if nodes.iter().any(|n| {
+        matches!(
+            n,
+            OutNode::Rule { .. } | OutNode::AtRule(_) | OutNode::ChildlessAtRule { .. }
+        )
+    }) {
         visible.cloned().collect()
     } else {
         let previous = &mut order.last_rule_free;
@@ -7860,7 +7845,7 @@ fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, s
                 // removal produces no CSS, so drop it. A GENERIC at-rule
                 // survives an empty body, whatever its name spells
                 // (`@#{"media"} screen {}` is `@media screen {}` in dart).
-                ar.has_block && ar.body.is_empty() && ar.kind.is_conditional()
+                ar.body.is_empty() && ar.kind.is_conditional()
             }
             _ => false,
         };

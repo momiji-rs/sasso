@@ -2214,6 +2214,33 @@ fn compressed_preserved_calculations_drop_the_argument_space() {
     );
 }
 
+/// Generated statements keep their separators and remain distinct from an
+/// empty block. Both styles captured with dart-sass 1.104.1 on 2026-12-15.
+#[test]
+fn generated_childless_at_rules_keep_their_terminators() {
+    let input = r#"@for $i from 1 through 3 { @layer item-#{$i}; }
+@layer empty {}
+@media screen { @layer a; @layer b; }
+@layer tail; /* quiet */"#;
+    assert_eq!(
+        css(input),
+        "@layer item-1;
+@layer item-2;
+@layer item-3;
+@layer empty {}
+@media screen {
+  @layer a;
+  @layer b;
+}
+@layer tail; /* quiet */
+"
+    );
+    assert_eq!(
+        css_compressed(input),
+        "@layer item-1;@layer item-2;@layer item-3;@layer empty{}@media screen{@layer a;@layer b}@layer tail"
+    );
+}
+
 /// An at-rule whose name arrives through interpolation is a generic
 /// `CssAtRule` in dart, whatever the name spells: the PARSER decides the class,
 /// and by then `@#{"media"}` is not a `@media` rule. That is observable twice,

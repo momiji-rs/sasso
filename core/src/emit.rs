@@ -201,6 +201,31 @@ fn indent_for(depth: usize) -> std::borrow::Cow<'static, str> {
     }
 }
 
+fn write_at_rule_header(out: &mut String, name: &str, prelude: &str, omit_space: bool) {
+    out.push('@');
+    out.push_str(name);
+    if !prelude.is_empty() {
+        if !omit_space {
+            out.push(' ');
+        }
+        out.push_str(prelude);
+    }
+}
+
+/// Map the `@` and each continuation line of a multi-line prelude.
+fn expanded_at_rule_header(
+    out: &mut String,
+    name: &str,
+    prelude: &str,
+    lines: SrcLines,
+    collector: &mut Option<SmCollector>,
+) {
+    let mapped = record(out, lines, collector);
+    let from = out.len();
+    write_at_rule_header(out, name, prelude, false);
+    continue_span(out, from, mapped, collector);
+}
+
 /// Render one node at the given nesting `depth` (0 = document root). Each
 /// extra level adds two spaces of indentation. `prev` carries the previous
 /// sibling's source lines for the trailing-comment rule (its `end` is the
@@ -319,25 +344,16 @@ fn emit_node_expanded(
             out.push_str(";\n");
             *prev = *lines;
         }
+        OutNode::ChildlessAtRule { name, prelude, lines } => {
+            out.push_str(indent);
+            expanded_at_rule_header(out, name, prelude, *lines, collector);
+            out.push_str(";\n");
+            *prev = *lines;
+        }
         OutNode::AtRule(ar) => {
             out.push_str(indent);
-            // Source-map: the at-rule's `@` keyword; the span covers the
-            // whole header (dart `_for(node, …)`), so a multi-line prelude
-            // maps each of its lines.
-            let mapped = record(out, ar.lines, collector);
-            let from = out.len();
-            out.push('@');
-            out.push_str(&ar.name);
-            if !ar.prelude.is_empty() {
-                out.push(' ');
-                out.push_str(&ar.prelude);
-            }
-            continue_span(out, from, mapped, collector);
+            expanded_at_rule_header(out, &ar.name, &ar.prelude, ar.lines, collector);
             *prev = ar.lines;
-            if !ar.has_block {
-                out.push_str(";\n");
-                return false;
-            }
             if ar.body.is_empty() {
                 out.push_str(" {}\n");
                 return false;
@@ -420,16 +436,7 @@ fn emit_item_expanded(
             name, prelude, lines, ..
         } => {
             out.push_str(indent);
-            // Source-map: the at-rule's `@` keyword, spanning the header.
-            let mapped = record(out, *lines, collector);
-            let from = out.len();
-            out.push('@');
-            out.push_str(name);
-            if !prelude.is_empty() {
-                out.push(' ');
-                out.push_str(prelude);
-            }
-            continue_span(out, from, mapped, collector);
+            expanded_at_rule_header(out, name, prelude, *lines, collector);
             out.push_str(";\n");
             *prev = *lines;
         }
@@ -452,17 +459,7 @@ fn emit_item_expanded(
         }
         OutItem::NestedAtRule(na) => {
             out.push_str(indent);
-            // Source-map: the at-rule's `@` keyword, spanning the header (so a
-            // prelude written over several lines maps each of its lines).
-            let mapped = record(out, na.lines, collector);
-            let from = out.len();
-            out.push('@');
-            out.push_str(&na.name);
-            if !na.prelude.is_empty() {
-                out.push(' ');
-                out.push_str(&na.prelude);
-            }
-            continue_span(out, from, mapped, collector);
+            expanded_at_rule_header(out, &na.name, &na.prelude, na.lines, collector);
             // An empty block goes on one line, as a top-level at-rule's does.
             if na.items.is_empty() {
                 out.push_str(" {}\n");
@@ -674,7 +671,7 @@ fn ends_with_own_semicolon(node: &OutNode) -> bool {
     match node {
         OutNode::Raw(s, _) => s.ends_with(';'),
         // A childless at-rule (`@namespace "x";`) writes its own terminator.
-        OutNode::AtRule(ar) => !ar.has_block,
+        OutNode::ChildlessAtRule { .. } => true,
         OutNode::ModuleScope { nodes, .. } => nodes
             .iter()
             .rev()
@@ -700,10 +697,9 @@ fn writes_compressed_output(node: &OutNode) -> bool {
         // A childless at-rule (`@namespace "x";`) is always written, and so is
         // a generic one with a block, empty or not; only the conditional group
         // rules are as visible as their contents.
+        OutNode::ChildlessAtRule { .. } => true,
         OutNode::AtRule(ar) => {
-            !ar.has_block
-                || !at_rule_drops_when_empty(ar.kind)
-                || ar.body.iter().any(writes_compressed_output)
+            !at_rule_drops_when_empty(ar.kind) || ar.body.iter().any(writes_compressed_output)
         }
         n => !n.is_inert_marker(),
     }
@@ -904,20 +900,9 @@ fn write_item_compressed(out: &mut String, item: &OutItem, collector: &mut Optio
         } => {
             // Source-map: the at-rule's `@` keyword.
             record(out, *lines, collector);
-            out.push('@');
-            out.push_str(name);
-            if !prelude.is_empty() {
-                // A CSS `@import` writes no space before its url when
-                // compressing. That belongs to the IMPORT, not to the name: an
-                // at-rule whose name is interpolated (`@#{"import"} "x"`) is
-                // generic in dart and keeps its gap. Nothing else can drop it
-                // here: a conditional group rule always has a block, so it is
-                // never childless.
-                if !*css_import {
-                    out.push(' ');
-                }
-                out.push_str(prelude);
-            }
+            // Only a CSS import omits the gap. An interpolated name that
+            // resolves to "import" still denotes a generic at-rule.
+            write_at_rule_header(out, name, prelude, *css_import);
             true
         }
         // A plain-CSS nested rule (a loaded `.css` file that uses CSS nesting):
@@ -935,14 +920,12 @@ fn write_item_compressed(out: &mut String, item: &OutItem, collector: &mut Optio
         OutItem::NestedAtRule(na) => {
             // Source-map: the at-rule's `@` keyword.
             record(out, na.lines, collector);
-            out.push('@');
-            out.push_str(&na.name);
-            if !na.prelude.is_empty() {
-                if !compressed_at_rule_omits_space(na.kind, &na.prelude) {
-                    out.push(' ');
-                }
-                out.push_str(&na.prelude);
-            }
+            write_at_rule_header(
+                out,
+                &na.name,
+                &na.prelude,
+                compressed_at_rule_omits_space(na.kind, &na.prelude),
+            );
             out.push('{');
             write_items_compressed(out, &na.items, collector);
             out.push('}');
@@ -1021,33 +1004,29 @@ fn emit_node_compressed(out: &mut String, node: &OutNode, collector: &mut Option
             out.push_str(&fold_value_compressed(value, *custom));
             out.push_str(imp);
         }
+        OutNode::ChildlessAtRule { name, prelude, lines } => {
+            record(out, *lines, collector);
+            // A conditional group always has a block. Even an interpolated
+            // "media" here keeps the space before a parenthesized prelude.
+            write_at_rule_header(out, name, prelude, false);
+            out.push(';');
+        }
         OutNode::AtRule(ar) => {
             // A `@media`/`@supports` block that writes nothing leaves dart
             // nothing to print: the at-rule goes with it, exactly as a rule of
             // dropped comments does. Every other at-rule stays — see
             // `at_rule_drops_when_empty`.
-            if ar.has_block
-                && at_rule_drops_when_empty(ar.kind)
-                && !ar.body.iter().any(writes_compressed_output)
-            {
+            if at_rule_drops_when_empty(ar.kind) && !ar.body.iter().any(writes_compressed_output) {
                 return;
             }
             // Source-map: the at-rule's `@` keyword.
             record(out, ar.lines, collector);
-            out.push('@');
-            out.push_str(&ar.name);
-            if !ar.prelude.is_empty() {
-                // Compressed `@media`/`@supports` omit the space before a prelude
-                // that begins with `(` (dart `visitCssMediaRule`/`visitCssSupportsRule`).
-                if !compressed_at_rule_omits_space(ar.kind, &ar.prelude) {
-                    out.push(' ');
-                }
-                out.push_str(&ar.prelude);
-            }
-            if !ar.has_block {
-                out.push(';');
-                return;
-            }
+            write_at_rule_header(
+                out,
+                &ar.name,
+                &ar.prelude,
+                compressed_at_rule_omits_space(ar.kind, &ar.prelude),
+            );
             out.push('{');
             emit_compressed_body(out, &ar.body, collector);
             out.push('}');

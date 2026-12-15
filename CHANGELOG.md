@@ -18,6 +18,9 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Performance
 
+- Childless at-rules such as `@layer utilities;` now fit inline in the
+  evaluator's output, saving one allocation per emitted rule even when
+  a loop generates many rules from a single statement.
 - Compacted core AST and evaluator output types (`Stmt` 280 → 80 B, `Expr` 104
   → 32 B, `TplPiece` 104 → 16 B, `CallArg` 152 → 64 B, `Param` 144 → 56 B,
   `Pos` 16 → 8 B, `OutNode`/`OutItem` 104 → 88 B), added an inline single-literal

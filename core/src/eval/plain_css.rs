@@ -138,7 +138,6 @@ impl<'a> Evaluator<'a> {
                             "media".to_string(),
                             prelude,
                             out_body,
-                            true,
                             AtRuleKind::Conditional,
                             lines,
                         ));
@@ -152,7 +151,6 @@ impl<'a> Evaluator<'a> {
                             "supports".to_string(),
                             prelude,
                             out_body,
-                            true,
                             AtRuleKind::Conditional,
                             self.stamp(s.lines),
                         ));
@@ -172,21 +170,17 @@ impl<'a> Evaluator<'a> {
                         .to_string();
                     let lines = self.stamp(ar.lines);
                     match &ar.body {
-                        None => sink.push_at_rule(OutNode::at_rule(
-                            ar.name.clone(),
-                            prelude_s,
-                            Vec::new(),
-                            false,
-                            AtRuleKind::Generic,
+                        None => sink.push_at_rule(OutNode::ChildlessAtRule {
+                            name: ar.name.clone(),
+                            prelude: prelude_s,
                             lines,
-                        )),
+                        }),
                         Some(b) => {
                             let out_body = self.css_at_body(b, false)?;
                             sink.push_at_rule(OutNode::at_rule(
                                 ar.name.clone(),
                                 prelude_s,
                                 out_body,
-                                true,
                                 AtRuleKind::Generic,
                                 lines,
                             ));
@@ -204,7 +198,6 @@ impl<'a> Evaluator<'a> {
                         k.name.clone(),
                         prelude_s,
                         out_body,
-                        true,
                         AtRuleKind::Generic,
                         lines,
                     ));
@@ -334,7 +327,6 @@ impl<'a> Evaluator<'a> {
                             "media".to_string(),
                             prelude,
                             inner,
-                            true,
                             AtRuleKind::Conditional,
                             lines,
                         ));
@@ -348,7 +340,6 @@ impl<'a> Evaluator<'a> {
                             "supports".to_string(),
                             prelude,
                             inner,
-                            true,
                             AtRuleKind::Conditional,
                             self.stamp(s.lines),
                         ));
@@ -361,21 +352,17 @@ impl<'a> Evaluator<'a> {
                         .to_string();
                     let lines = self.stamp(ar.lines);
                     match &ar.body {
-                        None => out.push(OutNode::at_rule(
-                            ar.name.clone(),
-                            prelude_s,
-                            Vec::new(),
-                            false,
-                            AtRuleKind::Generic,
+                        None => out.push(OutNode::ChildlessAtRule {
+                            name: ar.name.clone(),
+                            prelude: prelude_s,
                             lines,
-                        )),
+                        }),
                         Some(b) => {
                             let inner = self.css_at_body(b, false)?;
                             out.push(OutNode::at_rule(
                                 ar.name.clone(),
                                 prelude_s,
                                 inner,
-                                true,
                                 AtRuleKind::Generic,
                                 lines,
                             ));
@@ -413,7 +400,6 @@ impl<'a> Evaluator<'a> {
                         k.name.clone(),
                         prelude_s,
                         out_body,
-                        true,
                         AtRuleKind::Generic,
                         lines,
                     ));
@@ -469,7 +455,6 @@ impl<'a> Evaluator<'a> {
                 name.to_string(),
                 prelude,
                 body,
-                true,
                 kind,
                 SrcLines::default(),
             ));
@@ -511,7 +496,6 @@ impl<'a> Evaluator<'a> {
                         k.name.clone(),
                         prelude_s,
                         out_body,
-                        true,
                         AtRuleKind::Generic,
                         lines,
                     ));

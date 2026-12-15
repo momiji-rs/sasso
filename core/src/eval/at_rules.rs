@@ -52,7 +52,6 @@ impl<'a> Evaluator<'a> {
             name.to_string(),
             prelude,
             out_body,
-            true,
             AtRuleKind::Generic,
             lines,
         ));
@@ -80,7 +79,6 @@ impl<'a> Evaluator<'a> {
             name.to_string(),
             prelude,
             out_body,
-            true,
             AtRuleKind::Generic,
             SrcLines::default(),
         ));
@@ -315,7 +313,6 @@ impl<'a> Evaluator<'a> {
                     "media".to_string(),
                     prelude.to_string(),
                     std::mem::take(segment),
-                    true,
                     AtRuleKind::Conditional,
                     lines,
                 ));
@@ -575,7 +572,6 @@ impl<'a> Evaluator<'a> {
                     "supports".to_string(),
                     prelude.clone(),
                     std::mem::take(segment),
-                    true,
                     AtRuleKind::Conditional,
                     lines,
                 ));
@@ -853,7 +849,6 @@ impl<'a> Evaluator<'a> {
             name.to_string(),
             prelude,
             shell,
-            true,
             AtRuleKind::Generic,
             lines,
         ));

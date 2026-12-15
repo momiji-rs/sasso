@@ -994,7 +994,6 @@ impl<'a> Evaluator<'a> {
                         ar.name.clone(),
                         ar.prelude.clone(),
                         body,
-                        ar.has_block,
                         ar.kind,
                         ar.lines,
                     ));
