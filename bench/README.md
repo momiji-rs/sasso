@@ -334,3 +334,22 @@ Then:
 
 Because every engine is just "argv in, CSS on stdout," nothing else in the harness
 has to change.
+
+## SCSS parser allocation profile
+
+From the repository root, run the opt-in core unit test. The optional absolute
+path adds one SCSS input to two built-in cases with 1,024 content blocks and
+1,024 interpolated identifiers respectively.
+
+```sh
+SASSO_PROFILE_SCSS="$PWD/bench/corpus/generated/large.scss" \
+  cargo test --release -p sasso-core --lib ast_allocations -- --ignored --nocapture
+```
+
+The test binary counts successful System allocations on the parsing thread.
+Input construction, evaluation and emission are outside the measurement.
+Requested bytes include the full new size on each realloc. Peak bytes count
+simultaneously live layouts. AST bytes are the live layouts after the parser
+and its scratch buffers drop, before dropping the stylesheet. The test checks
+that dropping the tree returns the counter to zero. These counts exclude
+allocator overhead, fragmentation and any reserved arena regions.
