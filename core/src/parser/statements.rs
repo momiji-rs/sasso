@@ -9,12 +9,12 @@ impl Parser {
     /// Most bodies own a boxed slice. An `@include` content block is shared by
     /// the evaluator, so collect its exact-length drain directly into `Rc<[Stmt]>`.
     /// This keeps the scratch capacity and avoids an intermediate boxed body.
-    pub(super) fn parse_statements<B: FromIterator<Stmt>>(&mut self, top: bool) -> Result<B, Error> {
+    pub(super) fn parse_statements<B: StatementList>(&mut self, top: bool) -> Result<B, Error> {
         crate::stack::check_at(self.sc.position(), 0)?;
         let start = self.stmt_scratch.len();
         let res = self.parse_statements_into(top, start);
         match res {
-            Ok(()) => Ok(self.stmt_scratch.drain(start..).collect()),
+            Ok(()) => Ok(B::take_from(&mut self.stmt_scratch, start)),
             Err(e) => {
                 self.stmt_scratch.truncate(start);
                 Err(e)
