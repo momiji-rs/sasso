@@ -4735,15 +4735,10 @@ for (const arrival of [false, true]) {
   }
 }
 
-// A native event rebuilds only A. After its error CSS is written a
-// nameless event (--no-poll) or the next sweep (default) must see no edit.
-// Drive the burst timers so the sweep always runs AFTER the catch-up.
-// A partial that failed to load at startup has no entry in A's known files.
-for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_dep.scss"]]) {
-  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-ack-"));
-  writeFileSync(join(wdir, "b.scss"), ".before { x: 1; }");
-  writeFileSync(join(wdir, "a.scss"), edit === "a.scss" ? ".before { x: 1; }" : '@use "dep";');
-  if (edit === "_dep.scss") writeFileSync(join(wdir, edit), ".initial { x: ; }");
+// A native event followed by an idle notification. Drive the burst timers
+// so the nameless event (--no-poll) or sweep (default) always comes after
+// the authoritative catch-up and its cooldown.
+async function checkIdleWatch(wdir, mode, pairs, edit, source) {
   writeFileSync(join(wdir, "events.cjs"), `
     const fs = require("node:fs");
     const timers = [];
@@ -4762,7 +4757,7 @@ for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_de
         }
         if (nativeOnly) burst(null);
         const edit = ${JSON.stringify(edit)};
-        fs.writeFileSync(edit, ".broken { x: ; }");
+        fs.writeFileSync(edit, ${JSON.stringify(source)});
         fs.utimesSync(edit, 2, 2);
         burst(edit);
         process.stderr.write("checking idle watcher\\n");
@@ -4773,17 +4768,26 @@ for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_de
       return new (require("node:events").EventEmitter)();
     };
   `);
-  const w = watchPairs(wdir, [...mode, "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
-    NODE_OPTIONS: "--require=./events.cjs",
-  });
+  const w = watchPairs(wdir, [...mode, "-j", "1", ...pairs], { NODE_OPTIONS: "--require=./events.cjs" });
   try {
     assert.ok(await w.until(() => w.log.stderr.includes("idle check complete")), w.log.stderr);
     const [before, idle] = w.log.stderr.split("checking idle watcher");
-    assert.match(before, /Error:/);
     assert.doesNotMatch(idle, /sasso: compiling/, `idle rebuild (${mode[0] ?? "default"}): ${w.log.stderr}`);
+    return before;
   } finally {
     w.proc.kill();
   }
+}
+
+// A native event rebuilds only A. Its error CSS must not retrigger A,
+// even for a partial that failed to load and is absent from A's known files.
+for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_dep.scss"]]) {
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-ack-"));
+  writeFileSync(join(wdir, "b.scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "a.scss"), edit === "a.scss" ? ".before { x: 1; }" : '@use "dep";');
+  if (edit === "_dep.scss") writeFileSync(join(wdir, edit), ".initial { x: ; }");
+  const log = await checkIdleWatch(wdir, mode, ["a.scss:a.css", "b.scss:b.css"], edit, ".broken { x: ; }");
+  assert.match(log, /Error:/);
 }
 
 // A pair that writes another pair's INPUT: `a.scss:b.scss b.scss:out.css`.
