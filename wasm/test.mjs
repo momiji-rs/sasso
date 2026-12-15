@@ -4738,9 +4738,12 @@ for (const arrival of [false, true]) {
 // A native event rebuilds only A. After its error CSS is written a
 // nameless event (--no-poll) or the next sweep (default) must see no edit.
 // Drive the burst timers so the sweep always runs AFTER the catch-up.
-for (const mode of [[], ["--no-poll"]]) {
+// A partial that failed to load at startup has no entry in A's known files.
+for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_dep.scss"]]) {
   const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-ack-"));
-  for (const name of ["a", "b"]) writeFileSync(join(wdir, name + ".scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "b.scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "a.scss"), edit === "a.scss" ? ".before { x: 1; }" : '@use "dep";');
+  if (edit === "_dep.scss") writeFileSync(join(wdir, edit), ".initial { x: ; }");
   writeFileSync(join(wdir, "events.cjs"), `
     const fs = require("node:fs");
     const timers = [];
@@ -4758,9 +4761,10 @@ for (const mode of [[], ["--no-poll"]]) {
           timers.shift()(); // end of its cooldown
         }
         if (nativeOnly) burst(null);
-        fs.writeFileSync("a.scss", ".broken { x: ; }");
-        fs.utimesSync("a.scss", 2, 2);
-        burst("a.scss");
+        const edit = ${JSON.stringify(edit)};
+        fs.writeFileSync(edit, ".broken { x: ; }");
+        fs.utimesSync(edit, 2, 2);
+        burst(edit);
         process.stderr.write("checking idle watcher\\n");
         if (nativeOnly) notify("change", null);
         else sweep();

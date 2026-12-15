@@ -1870,7 +1870,10 @@ function runWatch(jobs, common, opts) {
           survey.set(f, stamp);
           continue;
         }
-        const current = files.get(f);
+        // A selected failing job may itself have read an untracked
+        // partial. Acknowledge its edit too, without adding or dropping
+        // names: the next sweep still needs to see arrivals and removals.
+        const current = files.has(f) ? files.get(f) : mtime(f);
         survey.set(f, current ?? stamp);
       }
     }
