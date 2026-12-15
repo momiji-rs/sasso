@@ -1842,6 +1842,7 @@ function runWatch(jobs, common, opts) {
     // partial there can change B's resolution without touching a known file.
     const keepFiles = new Set();
     const keepDirs = new Set();
+    const failingDirs = new Set();
     if (chosen.length < units.length && stamps.size) {
       const selected = new Set(chosen);
       for (const u of units) {
@@ -1849,7 +1850,11 @@ function runWatch(jobs, common, opts) {
         for (const f of u.known) keepFiles.add(f);
         // Only a sweep can advance the preserved directory listing. With
         // --no-poll stale entries would retrigger every nameless event.
-        if (polling) for (const d of u.dirs) keepDirs.add(d);
+        if (!polling) continue;
+        for (const d of u.dirs) {
+          keepDirs.add(d);
+          if (u.failing) failingDirs.add(d);
+        }
       }
     }
     const files = new Map();
@@ -1857,11 +1862,15 @@ function runWatch(jobs, common, opts) {
     const survey = surveyNeighbours(keepDirs.size ? [...dirs].filter((d) => !keepDirs.has(pathKey(d))) : dirs);
     if (keepDirs.size) {
       for (const [f, stamp] of neighbours) {
-        if (!keepDirs.has(dirname(f))) continue;
-        // Preserve membership (including deletions) for the next sweep,
-        // but acknowledge edits to files only the selected jobs read.
-        // Otherwise a native save is reported again by the poller.
-        const current = keepFiles.has(f) ? stamp : files.get(f);
+        const dir = dirname(f);
+        if (!keepDirs.has(dir)) continue;
+        // Match readersOf(f, false). A failed compile has no loaded URLs,
+        // so even a file known only to A can be the fix B is waiting for.
+        if (keepFiles.has(f) || failingDirs.has(dir)) {
+          survey.set(f, stamp);
+          continue;
+        }
+        const current = files.get(f);
         survey.set(f, current ?? stamp);
       }
     }

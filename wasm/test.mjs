@@ -4710,6 +4710,31 @@ for (const arrival of [false, true]) {
   }
 }
 
+// B failed at startup, so its dependency is absent from B's loaded URLs.
+// The sweep selects only A (an edit outside B's directory). Fix the
+// shared dependency just after the sweep saw its old timestamp. A's
+// rebuild reads the fix, but the next sweep must still tell B about it.
+{
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-recover-"));
+  mkdirSync(join(wdir, "sub"));
+  mkdirSync(join(wdir, "sub", "out"));
+  writeFileSync(join(wdir, "sub", "a.scss"), '@use "../dep"; .before { x: dep.$y; }');
+  writeFileSync(join(wdir, "b.scss"), '@use "dep"; .recovered { x: dep.$x; }');
+  writeFileSync(join(wdir, "_dep.scss"), "$y: 1;");
+  // Keep A's output away from B. Creating a neighbour of a failing job
+  // would itself wake it, masking the missing dependency notification.
+  const w = watchBetween(wdir, "sub/a.scss", "sub/out/",
+    ["sub/a.scss", '@use "../dep"; .after { x: dep.$y; }'],
+    ["_dep.scss", "$y: 1; $x: 2;"]);
+  try {
+    assert.ok(await w.until(() => w.log.stderr.includes("Error:")), `B never failed: ${w.log.stderr}`);
+    assert.ok(await w.until(() => w.read("sub/out/a.css").includes(".after")), w.log.stderr);
+    assert.ok(await w.until(() => w.read("sub/out/b.css").includes(".recovered")), `B missed its fix: ${w.log.stderr}`);
+  } finally {
+    w.proc.kill();
+  }
+}
+
 // A native event rebuilds only A. After its error CSS is written a
 // nameless event (--no-poll) or the next sweep (default) must see no edit.
 // Drive the burst timers so the sweep always runs AFTER the catch-up.
