@@ -20,6 +20,10 @@ Earlier runs include [0.22.3](releases/0.22.3/frameworks.md), [the three-way rep
 The [dynamic `@layer` measurements](perf_audit_2026-12-15.md) show how
 keeping childless at-rules inline and skipping temporary vectors affected
 compilation time and peak RSS with the CLI's allocator and Rust's default allocator.
+The [parser follow-up](perf_audit_2026-12-15.md#0231-之後的-parser-量測)
+compares allocation counts with end-to-end timings. The
+[small-input CLI study](startup_2026-12-15.md) compares grass and sasso
+under two launch orders and measures the cost of the compiler thread.
 
 A different axis, and the one a person actually feels: [`watch.md`](./watch.md)
 measures how long a SAVE takes to become CSS under `--watch`, across the three
