@@ -230,8 +230,10 @@ struct Parser {
     /// buffers stay on the system allocator and never leak abandoned slabs into
     /// the arena. Finishing a list calls `split_off(start).into_boxed_slice()`
     /// inside the active arena scope, allocating one exact-length slice via a
-    /// single bulk copy; truncating back to `start` on parse error leaves zero
-    /// arena garbage and keeps backtracking (`try_parse_modern_if`) clean.
+    /// single bulk copy. On error, truncating to the saved length restores
+    /// the outer parse's entries for backtracking (e.g. `try_parse_modern_if`).
+    /// Dropping discarded entries leaves their arena allocations in place
+    /// until the compile scope resets the arena.
     stmt_scratch: Vec<Stmt>,
     expr_scratch: Vec<Expr>,
     map_scratch: Vec<(Expr, Expr)>,
