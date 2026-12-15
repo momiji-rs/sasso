@@ -4658,12 +4658,14 @@ const watchPairs = (wdir, args, env = {}) => {
   return { proc, log, read, until, banner };
 };
 
-// A changes just before the first sweep checks it. B changes just AFTER
-// the same sweep checked it. Recompiling A must leave B's edit visible
-// to the following sweep, even when the two share a directory.
-{
+// A changes just before the first sweep checks it. B changes after its
+// stat, or a second candidate for B's import arrives after readdir.
+// The next sweep needs both B's old stamp and the old directory listing.
+for (const arrival of [false, true]) {
   const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-between-"));
-  for (const name of ["a", "b"]) writeFileSync(join(wdir, name + ".scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "a.scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "b.scss"), arrival ? '@use "dep"; .before { x: dep.$x; }' : ".before { x: 1; }");
+  if (arrival) writeFileSync(join(wdir, "_dep.scss"), "$x: 1;");
   writeFileSync(join(wdir, "save.cjs"), `
     const fs = require("node:fs");
     const { basename } = require("node:path");
@@ -4679,16 +4681,33 @@ const watchPairs = (wdir, args, env = {}) => {
         save(file);
       }
       const result = stat(file, options);
-      if (stage === 1 && options?.throwIfNoEntry === false && basename(file) === "b.scss") save(file);
+      if (stage === 1 && options?.throwIfNoEntry === false && basename(file) === "b.scss") {
+        // readdir has already returned, so the new partial cannot be in
+        // this sweep's listing regardless of directory iteration order.
+        if (${arrival}) {
+          if (!fs.readFileSync("b.css", "utf8").includes(".before")) throw new Error("missing initial B");
+          fs.writeFileSync("_dep.sass", "$x: 2");
+          stage++;
+        } else save(file);
+      }
       return result;
     };
   `);
-  const w = watchPairs(wdir, ["--poll", "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
+  const w = watchPairs(wdir, ["--poll", "--no-error-css", "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
     NODE_OPTIONS: "--require=./save.cjs",
   });
   try {
     assert.ok(await w.until(() => w.read("a.css").includes(".after")), `A never recompiled: ${w.log.stderr}`);
-    assert.ok(await w.until(() => w.read("b.css").includes(".after")), `A swallowed B's save: ${w.log.stderr}`);
+    if (arrival) {
+      // Both compilers reject the ambiguity, with different diagnostics
+      // (docs/dart-sass-divergences.md). Removing the new candidate fixes B.
+      const rejected = () => w.log.stderr.includes("Error:") && !existsSync(join(wdir, "b.css"));
+      assert.ok(await w.until(rejected), `A swallowed the new partial: ${w.log.stderr}`);
+      rmSync(join(wdir, "_dep.sass"));
+      assert.ok(await w.until(() => w.read("b.css").includes(".before")), `B failed to recover: ${w.log.stderr}`);
+    } else {
+      assert.ok(await w.until(() => w.read("b.css").includes(".after")), `A swallowed B's save: ${w.log.stderr}`);
+    }
   } finally {
     w.proc.kill();
   }
