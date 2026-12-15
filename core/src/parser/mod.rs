@@ -347,6 +347,15 @@ fn parse_inner(src: &str, plain_css: bool, indented: bool) -> Result<Stylesheet,
         str_scratch: String::new(),
     };
     let stmts = p.parse_statements(true)?;
+    // A failed speculative parse can leave entries below the next scratch
+    // mark without changing the CSS. Check for them after the outermost parse.
+    debug_assert!(p.stmt_scratch.is_empty());
+    debug_assert!(p.expr_scratch.is_empty());
+    debug_assert!(p.map_scratch.is_empty());
+    debug_assert!(p.arg_scratch.is_empty());
+    debug_assert!(p.param_scratch.is_empty());
+    debug_assert!(p.tpl_scratch.is_empty());
+    debug_assert!(p.str_scratch.is_empty());
     Ok(Stylesheet { stmts })
 }
 
