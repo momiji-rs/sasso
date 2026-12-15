@@ -860,10 +860,7 @@ impl Sink<'_> {
             return;
         }
         match self {
-            Sink::Top(out) => {
-                let out = &mut **out;
-                push_group(out, vec![OutNode::Comment(text, lines)]);
-            }
+            Sink::Top(out) => push_single_group(out, OutNode::Comment(text, lines)),
             Sink::Rule { items, .. } => items.push(OutItem::Comment(text, lines)),
             Sink::AtRoot { body, .. } => body.push(OutNode::Comment(text, lines)),
         }
@@ -1083,10 +1080,7 @@ impl Sink<'_> {
     /// inside another at-rule's body it nests.
     fn push_at_rule(&mut self, node: OutNode) {
         match self {
-            Sink::Top(out) => {
-                let out = &mut **out;
-                push_group(out, vec![node]);
-            }
+            Sink::Top(out) => push_single_group(out, node),
             Sink::Rule { .. } => {
                 // A hoist marker whose batch ESCAPES this body only matters to
                 // an OUTER at-rule's segmenting: the batch leaves this style
@@ -5682,14 +5676,22 @@ pub(super) fn materialize_interior_group_ends(nodes: Vec<OutNode>) -> Vec<OutNod
 }
 
 fn push_group(out: &mut Vec<OutNode>, mut group: Vec<OutNode>) {
-    if group.is_empty() {
-        return;
-    }
+    separate_group(out, &group);
+    out.append(&mut group);
+}
+
+/// An at-rule or comment already forms a whole group. Avoid allocating a
+/// one-element Vec each time a loop emits one at the top level.
+fn push_single_group(out: &mut Vec<OutNode>, node: OutNode) {
+    separate_group(out, std::slice::from_ref(&node));
+    out.push(node);
+}
+
+fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     // A pack-tight or group-end sentinel attaches to the previous group
     // verbatim — no separator logic now; the NEXT group packs tight against
     // a pack-tight sentinel and blank-separates after a group-end one.
-    if group.len() == 1 && matches!(&group[0], OutNode::AtRootPackTight | OutNode::GroupEnd) {
-        out.append(&mut group);
+    if matches!(group, [] | [OutNode::AtRootPackTight | OutNode::GroupEnd]) {
         return;
     }
     // The last EFFECTIVE node before this group: module-scope wrappers are
@@ -5742,7 +5744,6 @@ fn push_group(out: &mut Vec<OutNode>, mut group: Vec<OutNode>) {
     if (top_marker || !out.is_empty()) && (prev_group_end || !prev_packs_tight) {
         out.push(OutNode::Blank);
     }
-    out.append(&mut group);
 }
 
 /// The integer indices a `@for` iterates: ascending or descending, with the

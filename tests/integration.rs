@@ -2214,6 +2214,28 @@ fn compressed_preserved_calculations_drop_the_argument_space() {
     );
 }
 
+/// A top-level comment and a hoisted statement observe the same group
+/// boundaries as a multi-node group. dart-sass 1.104.1, 2026-12-15.
+#[test]
+fn single_node_groups_preserve_at_root_spacing() {
+    let input = ".a { x: 1; }
+/* note */
+@layer base;
+.b {
+  x: 2;
+  @at-root { @layer lifted; }
+}
+@layer last;";
+    assert_eq!(
+        css(input),
+        ".a {\n  x: 1;\n}\n\n/* note */\n@layer base;\n.b {\n  x: 2;\n}\n@layer lifted;\n\n@layer last;\n"
+    );
+    assert_eq!(
+        css_compressed(input),
+        ".a{x:1}@layer base;.b{x:2}@layer lifted;@layer last"
+    );
+}
+
 /// Generated statements keep their separators and remain distinct from an
 /// empty block. Both styles captured with dart-sass 1.104.1 on 2026-12-15.
 #[test]
