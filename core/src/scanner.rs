@@ -20,8 +20,8 @@ impl Pos {
     /// line, so it reads unambiguously as "unknown" (the source map drops it).
     pub(crate) const NONE: Pos = Pos { line: 0, col: 0 };
 
-    /// Construct a `Pos` from `usize` line/column coordinates (saturating on
-    /// unreachable >4 GiB coordinates).
+    /// Clamp each 1-based coordinate to the largest representable position,
+    /// just as [`Scanner::bump`] does when advancing the cursor.
     #[inline]
     pub(crate) fn from_usize(line: usize, col: usize) -> Pos {
         Pos {
@@ -164,11 +164,13 @@ impl Scanner {
         let c = self.chars.get(self.pos).copied();
         if let Some(ch) = c {
             self.pos += 1;
+            // Keep the character index exact even when a coordinate reaches
+            // its limit. Wrapping a line to zero would alias Pos::NONE.
             if ch == '\n' {
-                self.line += 1;
+                self.line = self.line.saturating_add(1);
                 self.col = 1;
             } else {
-                self.col += 1;
+                self.col = self.col.saturating_add(1);
             }
         }
         c
@@ -190,5 +192,38 @@ impl Scanner {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_saturate_without_stalling_or_losing_marks() {
+        // Start near the limit so the test needs only five characters.
+        let mut sc = Scanner::new("ab\n\nc");
+        sc.line = u32::MAX - 1;
+        sc.col = u32::MAX - 1;
+        sc.bump();
+        let mark = sc.mark();
+        assert_eq!(mark.pos().col, u32::MAX);
+        sc.bump();
+        assert_eq!(sc.position(), mark.pos());
+        assert_eq!(sc.byte_len_from(mark), 1);
+
+        sc.bump();
+        sc.bump();
+        assert_eq!(
+            sc.position(),
+            Pos {
+                line: u32::MAX,
+                col: 1
+            }
+        );
+        assert_eq!(sc.peek(), Some('c'));
+        sc.reset(mark);
+        assert_eq!(sc.position(), mark.pos());
+        assert_eq!(sc.peek(), Some('b'));
     }
 }

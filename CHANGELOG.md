@@ -11,6 +11,11 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+### Fixed
+
+- The scanner clamps line and column numbers at `u32::MAX` so extremely long
+  lines or files cannot wrap a source position to zero or panic in debug builds.
+
 ### Performance
 
 - Compacted core AST and evaluator output types (`Stmt` 280 → 80 B, `Expr` 104
