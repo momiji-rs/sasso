@@ -5236,9 +5236,11 @@ for (const how of ["fails-to-start", "dies"]) {
         const result = stat(file, options);
         if (!saved && options?.throwIfNoEntry === false && basename(file) === "main.scss" && fs.existsSync("out.css")) {
           saved = true;
+          if (!fs.readFileSync("dist/out.css", "utf8").includes("red")) throw new Error("missing initial CSS");
           fs.rmSync("dist/out.css");
           fs.writeFileSync("main.scss", ".a { color: ; }\\n");
           fs.utimesSync("main.scss", 2, 2);
+          process.stderr.write("injected edit after initial CSS\\n");
         }
         return result;
       };
@@ -5260,15 +5262,10 @@ for (const how of ["fails-to-start", "dies"]) {
     };
     try {
       assert.ok(await until(() => log.includes("watching for changes"), 20000), `unlink: watcher never started: ${log}`);
-      assert.ok(await until(() => /error/i.test(log), 20000), `unlink: the break was never reported: ${JSON.stringify(log)}`);
-      await new Promise((r) => setTimeout(r, 400));
-      let stillThere = true;
-      try {
-        lstatSync(join(wdir, "out.css"));
-      } catch {
-        stillThere = false;
-      }
-      assert.ok(!stillThere, "--no-error-css left a dangling output link in place");
+      assert.ok(await until(() => log.includes("injected edit after initial CSS"), 20000), `unlink: save never ran: ${log}`);
+      assert.ok(await until(() => log.includes("Error:"), 20000), `unlink: the break was never reported: ${log}`);
+      const removed = () => !lstatSync(join(wdir, "out.css"), { throwIfNoEntry: false });
+      assert.ok(await until(removed, 20000), "--no-error-css left a dangling output link in place");
     } finally {
       proc.kill();
     }
