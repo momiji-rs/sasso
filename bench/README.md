@@ -17,6 +17,10 @@ and [Node, Wasm and watch measurements](releases/0.22.3/bindings.md).
 Earlier runs are preserved in [the three-way report](three_way.md) and
 [the Dart Sass and grass comparison](dart_vs_grass.md).
 
+The [dynamic `@layer` measurements](perf_audit_2026-12-15.md) cover a case
+where smaller AST nodes cost more memory at evaluation time. They compare
+the CLI's allocator with Rust's default allocator.
+
 A different axis, and the one a person actually feels: [`watch.md`](./watch.md)
 measures how long a SAVE takes to become CSS under `--watch`, across the three
 ways editors write files. It reports spurious errors beside the milliseconds,
