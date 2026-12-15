@@ -1830,7 +1830,7 @@ function runWatch(jobs, common, opts) {
     }
   };
   /** What the sweep would have seen just before a compile started. */
-  const snapshotBefore = (chosen) => {
+  const snapshotBefore = (remaining) => {
     const dirs = new Set(everyDir);
     // Read before anything else here: a file whose mtime is at or past it
     // moved after this compile began, so what the compile read cannot be
@@ -1843,10 +1843,9 @@ function runWatch(jobs, common, opts) {
     const keepFiles = new Set();
     const keepDirs = new Set();
     const failingDirs = new Set();
-    if (chosen.length < units.length && stamps.size) {
-      const selected = new Set(chosen);
+    if (remaining.size < units.length && stamps.size) {
       for (const u of units) {
-        if (selected.has(u)) continue;
+        if (remaining.has(u)) continue;
         for (const f of u.known) keepFiles.add(f);
         // Only a sweep can advance the preserved directory listing. With
         // --no-poll stale entries would retrigger every nameless event.
@@ -2157,16 +2156,21 @@ function runWatch(jobs, common, opts) {
     // compiled and written one at a time, in command-line order, as
     // one-shot mode does: `a.scss:b.scss b.scss:out.css` must read the
     // b.scss the first pair has just written, not the one before it.
+    // A shared input can advance before its FIRST reader runs. Later
+    // batches must preserve that reading in case it changes mid-round.
+    // Treating each batch as the whole selection made two readers keep
+    // each other's old stamp forever under --no-poll.
+    const remaining = polling || sawNameless ? new Set(chosen) : null;
     let ok = true;
     for (const batch of collides ? chosen.map((u) => [u]) : [chosen]) {
-      if (!compileAndSettle(batch, provisional)) ok = false;
+      const before = remaining ? snapshotBefore(remaining) : undefined;
+      if (!compileAndSettle(batch, provisional, before)) ok = false;
+      if (remaining && collides) for (const u of batch) remaining.delete(u);
     }
     wakeReaders(provisional);
     return ok;
   };
-  const compileAndSettle = (chosen, provisional) => {
-    // BEFORE the compiles read a single file — see `takeSnapshots`.
-    const before = polling || sawNameless ? snapshotBefore(chosen) : undefined;
+  const compileAndSettle = (chosen, provisional, before) => {
     const ran = compileAll(chosen, provisional);
     for (const r of ran) if (r.result) setKnown(r.u, r.result.loadedUrls);
     rewatch(before);

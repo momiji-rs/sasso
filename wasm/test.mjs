@@ -4790,6 +4790,18 @@ for (const [mode, edit] of [[[], "a.scss"], [["--no-poll"], "a.scss"], [[], "_de
   assert.match(log, /Error:/);
 }
 
+// Sharing a destination forces two single-job batches. Both jobs read
+// the changed partial, so neither should keep the pre-edit stamp alive.
+for (const mode of [[], ["--no-poll"]]) {
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-serial-"));
+  for (const name of ["a", "b"]) writeFileSync(join(wdir, name + ".scss"), '@use "dep";');
+  writeFileSync(join(wdir, "_dep.scss"), ".before { x: 1; }");
+  const pairs = ["a.scss:out.css", "b.scss:out.css"];
+  const log = await checkIdleWatch(wdir, mode, pairs, "_dep.scss", ".after { x: 2; }");
+  assert.doesNotMatch(log, /Error:/);
+  assert.match(readFileSync(join(wdir, "out.css"), "utf8"), /\.after/);
+}
+
 // A pair that writes another pair's INPUT: `a.scss:b.scss b.scss:out.css`.
 // One-shot mode compiles such a batch one job at a time, write included, so
 // b reads what a has just written. The watch compiled the whole round before
