@@ -4694,6 +4694,53 @@ const watchPairs = (wdir, args, env = {}) => {
   }
 }
 
+// A native event rebuilds only A. After its error CSS is written a
+// nameless event (--no-poll) or the next sweep (default) must see no edit.
+// Drive the burst timers so the sweep always runs AFTER the catch-up.
+for (const mode of [[], ["--no-poll"]]) {
+  const wdir = mkdtempSync(join(tmpdir(), "sasso-watch-ack-"));
+  for (const name of ["a", "b"]) writeFileSync(join(wdir, name + ".scss"), ".before { x: 1; }");
+  writeFileSync(join(wdir, "events.cjs"), `
+    const fs = require("node:fs");
+    const timers = [];
+    const timeout = global.setTimeout;
+    global.setTimeout = (fn, ms, ...args) => ms === 50 ? timers.push(fn) : timeout(fn, ms, ...args);
+    fs.watch = (dir, notify) => {
+      setImmediate(() => {
+        // The default watcher armed its first sweep at startup. In native
+        // mode the first nameless event starts tracking directory contents.
+        const nativeOnly = process.argv.includes("--no-poll");
+        const sweep = nativeOnly ? null : timers.shift();
+        function burst(file) {
+          notify("change", file);
+          timers.shift()(); // authoritative catch-up
+          timers.shift()(); // end of its cooldown
+        }
+        if (nativeOnly) burst(null);
+        fs.writeFileSync("a.scss", ".broken { x: ; }");
+        fs.utimesSync("a.scss", 2, 2);
+        burst("a.scss");
+        process.stderr.write("checking idle watcher\\n");
+        if (nativeOnly) notify("change", null);
+        else sweep();
+        process.stderr.write("idle check complete\\n");
+      });
+      return new (require("node:events").EventEmitter)();
+    };
+  `);
+  const w = watchPairs(wdir, [...mode, "-j", "1", "a.scss:a.css", "b.scss:b.css"], {
+    NODE_OPTIONS: "--require=./events.cjs",
+  });
+  try {
+    assert.ok(await w.until(() => w.log.stderr.includes("idle check complete")), w.log.stderr);
+    const [before, idle] = w.log.stderr.split("checking idle watcher");
+    assert.match(before, /Error:/);
+    assert.doesNotMatch(idle, /sasso: compiling/, `idle rebuild (${mode[0] ?? "default"}): ${w.log.stderr}`);
+  } finally {
+    w.proc.kill();
+  }
+}
+
 // A pair that writes another pair's INPUT: `a.scss:b.scss b.scss:out.css`.
 // One-shot mode compiles such a batch one job at a time, write included, so
 // b reads what a has just written. The watch compiled the whole round before

@@ -1847,14 +1847,23 @@ function runWatch(jobs, common, opts) {
       for (const u of units) {
         if (selected.has(u)) continue;
         for (const f of u.known) keepFiles.add(f);
-        for (const d of u.dirs) keepDirs.add(d);
+        // Only a sweep can advance the preserved directory listing. With
+        // --no-poll stale entries would retrigger every nameless event.
+        if (polling) for (const d of u.dirs) keepDirs.add(d);
       }
     }
     const files = new Map();
     for (const f of everyKnown) files.set(f, keepFiles.has(f) ? stamps.get(f) : mtime(f));
     const survey = surveyNeighbours(keepDirs.size ? [...dirs].filter((d) => !keepDirs.has(pathKey(d))) : dirs);
     if (keepDirs.size) {
-      for (const [f, stamp] of neighbours) if (keepDirs.has(dirname(f))) survey.set(f, stamp);
+      for (const [f, stamp] of neighbours) {
+        if (!keepDirs.has(dirname(f))) continue;
+        // Preserve membership (including deletions) for the next sweep,
+        // but acknowledge edits to files only the selected jobs read.
+        // Otherwise a native save is reported again by the poller.
+        const current = keepFiles.has(f) ? stamp : files.get(f);
+        survey.set(f, current ?? stamp);
+      }
     }
     return { startedAt, stamps: files, neighbours: survey, dirs };
   };
