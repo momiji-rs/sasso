@@ -5221,7 +5221,29 @@ for (const how of ["fails-to-start", "dies"]) {
     mkdirSync(join(wdir, "dist"));
     const target = join(wdir, "dist", "out.css");
     symlinkSync(target, join(wdir, "out.css"));
-    const proc = spawn(process.execPath, [cliPath, "--no-source-map", "--no-error-css", "--poll", "--watch", "main.scss", "out.css"], {
+    // Force the save between the survey and the end of the first poll.
+    // Writing through out.css moves dist's mtime, so the old sweep took a
+    // second snapshot even though no input had changed in the first one.
+    // A wall-clock delay here hit this window only intermittently (#334).
+    const hook = join(wdir, "save.cjs");
+    writeFileSync(hook, `
+      const fs = require("node:fs");
+      const { basename } = require("node:path");
+      const stat = fs.statSync;
+      fs.utimesSync("dist", 1, 1);
+      let saved = false;
+      fs.statSync = (file, options) => {
+        const result = stat(file, options);
+        if (!saved && options?.throwIfNoEntry === false && basename(file) === "main.scss" && fs.existsSync("out.css")) {
+          saved = true;
+          fs.rmSync("dist/out.css");
+          fs.writeFileSync("main.scss", ".a { color: ; }\\n");
+          fs.utimesSync("main.scss", 2, 2);
+        }
+        return result;
+      };
+    `);
+    const proc = spawn(process.execPath, ["--require", hook, cliPath, "--no-source-map", "--no-error-css", "--poll", "--watch", "main.scss", "out.css"], {
       cwd: wdir,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -5237,19 +5259,7 @@ for (const how of ["fails-to-start", "dies"]) {
       return false;
     };
     try {
-      assert.ok(
-        await until(() => {
-          try {
-            return readFileSync(target, "utf8").includes("red");
-          } catch {
-            return false;
-          }
-        }, 20000),
-        "unlink: the first compile never landed",
-      );
-      await new Promise((r) => setTimeout(r, 400));
-      rmSync(target); // the link now dangles
-      writeFileSync(join(wdir, "main.scss"), ".a { color: ; }\n");
+      assert.ok(await until(() => log.includes("watching for changes"), 20000), `unlink: watcher never started: ${log}`);
       assert.ok(await until(() => /error/i.test(log), 20000), `unlink: the break was never reported: ${JSON.stringify(log)}`);
       await new Promise((r) => setTimeout(r, 400));
       let stillThere = true;

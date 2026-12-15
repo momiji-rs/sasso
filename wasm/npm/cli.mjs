@@ -1765,8 +1765,7 @@ function runWatch(jobs, common, opts) {
    * anything may be the fix. A file somebody DID load reaches its readers
    * through `stamps` as well as here.
    */
-  const neighbourChanges = () => {
-    const now = surveyNeighbours(everyDir);
+  const neighbourChanges = (now = surveyNeighbours(everyDir)) => {
     const moved = [];
     for (const [f, m] of now) {
       if (!neighbours.has(f)) moved.push([f, true]);
@@ -2226,17 +2225,23 @@ function runWatch(jobs, common, opts) {
   const poller = makePoller({
     sweep: () => {
       const hit = new Set();
-      let moved = false;
+      // Commit only readings used in this comparison. A directory mtime
+      // can move without waking a reader (e.g. deleting an output). Taking
+      // a second snapshot then can absorb a concurrent edit to an input
+      // that was unchanged when we checked it, losing the edit forever.
+      const changes = [];
       for (const f of everyKnown) {
-        if (stamps.get(f) === mtime(f)) continue;
-        moved = true;
+        const stamp = mtime(f);
+        if (stamps.get(f) === stamp) continue;
+        changes.push([f, stamp]);
         for (const u of units) if (u.known.has(f)) hit.add(u);
       }
-      for (const [f, arrivedOrLeft] of neighbourChanges()) {
-        moved = true;
+      const now = surveyNeighbours(everyDir);
+      for (const [f, arrivedOrLeft] of neighbourChanges(now)) {
         for (const u of readersOf(f, arrivedOrLeft)) hit.add(u);
       }
-      if (moved) takeSnapshots();
+      for (const [f, stamp] of changes) stamps.set(f, stamp);
+      neighbours = now;
       return reach([...hit]);
     },
     onChange: () => schedule(),
