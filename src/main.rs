@@ -355,6 +355,32 @@ mod dirs_key_tests {
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(key, dirs_key(&cwd.join("out.css")));
     }
+
+    /// On case-insensitive macOS/Windows volumes, two spellings of an existing
+    /// directory (`Src` vs `src`) resolve to the same watch key (fixing output
+    /// exclusion under `--watch --no-error-css`), while symlinks stay distinct
+    /// and case-sensitive volumes keep distinct `Src` and `src` apart.
+    #[test]
+    fn existing_directories_match_disk_case_without_dereferencing_symlinks() {
+        let dir = std::env::temp_dir().join(format!("sasso_dirs_key_case_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Src")).unwrap();
+
+        if cfg!(any(windows, target_os = "macos")) && dir.join("src").is_dir() {
+            assert_eq!(dirs_key(&dir.join("src")), dirs_key(&dir.join("Src")));
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(dir.join("Src"), dir.join("Link")).unwrap();
+                assert_eq!(dirs_key(&dir.join("link")), dirs_key(&dir.join("Link")));
+                assert_ne!(dirs_key(&dir.join("Link")), dirs_key(&dir.join("Src")));
+            }
+        } else {
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            assert_ne!(dirs_key(&dir.join("src")), dirs_key(&dir.join("Src")));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -1792,14 +1818,14 @@ impl sasso::Importer for RecordingImporter {
 /// directories.
 fn dirs_key(p: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    // `path_key` too, not just `normalize_path`. A user on Windows may pass a
-    // differently-cased CLI path than the on-disk casing that `FsImporter`
-    // resolves, so without the fold the same directory could enter the snapshot
-    // under two keys — and the one that is not in the `minus` set watches
-    // the mtime our own output moves, which is the self-recompile loop this
-    // whole mechanism exists to avoid. #146 was the same mistake one layer
-    // down.
-    path_key(&normalize_path(&cwd.join(p)))
+    // Resolve real on-disk casing on Windows and macOS (symlinks preserved)
+    // before `path_key`: on case-insensitive macOS volumes `FsImporter` keys
+    // dependencies by on-disk `Src`, whereas CLI flags may spell `src`. Without
+    // matching real casing here, `--watch --no-error-css` output exclusion
+    // misses when an error removes an output file and triggers an extra build.
+    path_key(&sasso::__private::canonicalize_fs_path(&normalize_path(
+        &cwd.join(p),
+    )))
 }
 
 /// How many hops to follow before deciding the chain does not end.
@@ -3450,7 +3476,7 @@ fn adjust_sources(
     map_path: &Path,
     mode: SourceMapUrls,
 ) -> Vec<String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = sasso::__private::canonicalize_fs_path(&std::env::current_dir().unwrap_or_default());
     sources
         .iter()
         .map(|src| {
@@ -3461,11 +3487,13 @@ fn adjust_sources(
             }
             // Treat each as a filesystem path relative to cwd.
             let raw: &str = if src == "stdin" { input_url } else { src.as_str() };
-            let abs = normalize_path(&cwd.join(raw));
+            let abs = sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(raw)));
             match mode {
                 SourceMapUrls::Absolute => file_url(&abs),
                 SourceMapUrls::Relative => {
-                    let map_dir = normalize_path(&cwd.join(map_path.parent().unwrap_or(Path::new(""))));
+                    let map_dir = sasso::__private::canonicalize_fs_path(&normalize_path(
+                        &cwd.join(map_path.parent().unwrap_or(Path::new(""))),
+                    ));
                     match relative_path(&map_dir, &abs) {
                         Some(rel) => encode_url_path(&rel),
                         // A source on another drive or share: dart's `p.relative`

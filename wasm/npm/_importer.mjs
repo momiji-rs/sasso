@@ -25,7 +25,7 @@
 // delivers a plain value without suspending (`_loader.mjs` `asyncHostFn`), so
 // keeping sync resolutions synchronous is a performance contract, not style.
 
-import { existsSync, statSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import * as nodePath from "node:path";
 import { decodeUtf8 } from "./_utf8.mjs";
@@ -150,18 +150,160 @@ function resolveInBase(base, path, allowImportOnly) {
   return null;
 }
 
-/** Canonical key for a resolved path: its realpath as a `file:` URL href. */
+const IS_WINDOWS = process.platform === "win32";
+const COULD_BE_CASE_INSENSITIVE = IS_WINDOWS || process.platform === "darwin";
+
+function normalizeWindowsRootPrefix(s) {
+  if (s.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") {
+    return lowercaseUncPrefix(s, 8);
+  }
+  const idx = s.startsWith("\\\\?\\") || s.startsWith("\\\\.\\") ? 4 : 0;
+  if (idx + 1 < s.length && s[idx + 1] === ":") {
+    const ch = s[idx];
+    if (ch >= "a" && ch <= "z") {
+      return s.slice(0, idx) + ch.toUpperCase() + s.slice(idx + 1);
+    }
+    return s;
+  }
+  if (idx === 0 && (s.startsWith("\\\\") || s.startsWith("//"))) {
+    return lowercaseUncPrefix(s, 2);
+  }
+  return s;
+}
+
+function lowercaseUncPrefix(s, start) {
+  const rest = s.slice(start);
+  const sep1 = rest.search(/[\\/]/);
+  if (sep1 < 0) return s;
+  const afterServer = rest.slice(sep1 + 1);
+  if (!afterServer) return s;
+  const sep2 = afterServer.search(/[\\/]/);
+  const shareLen = sep2 < 0 ? afterServer.length : sep2;
+  const uncEnd = start + sep1 + 1 + shareLen;
+  return s.slice(0, start) + s.slice(start, uncEnd).toLowerCase() + s.slice(uncEnd);
+}
+
+function findUniqueSymlinkMatch(dir, target) {
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  if (!IS_WINDOWS) {
+    const targetStat = lstatSync(nodePath.join(dir, target), { throwIfNoEntry: false, bigint: true });
+    if (!targetStat) return null;
+    let matched = null;
+    for (const name of entries) {
+      if (name === target) return name;
+      const st = lstatSync(nodePath.join(dir, name), { throwIfNoEntry: false, bigint: true });
+      if (st && st.dev === targetStat.dev && st.ino === targetStat.ino) {
+        if (matched !== null) return null;
+        matched = name;
+      }
+    }
+    return matched;
+  }
+  let matched = null;
+  const tUpper = target.toUpperCase();
+  const tLower = target.toLowerCase();
+  for (const name of entries) {
+    if (name === target) return name;
+    if (name.toUpperCase() === tUpper || name.toLowerCase() === tLower) {
+      if (matched !== null) return null;
+      matched = name;
+    }
+  }
+  return matched;
+}
+
+function realCasePath(inputPath, cache) {
+  const chain = [];
+  let cur = inputPath;
+  let base;
+  while (true) {
+    const parent = nodePath.dirname(cur);
+    const name = nodePath.basename(cur);
+    if (!name || parent === cur) {
+      base = cur;
+      break;
+    }
+    if (chain.length > 0 && cache) {
+      const hit = cache.get(cur);
+      if (hit !== undefined) {
+        base = hit;
+        break;
+      }
+    }
+    chain.push(cur);
+    cur = parent;
+  }
+  if (chain.length === 0) return base;
+
+  const n = chain.length;
+  const names = new Array(n).fill(null);
+  const isSym = new Array(n).fill(false);
+  const exists = new Array(n).fill(false);
+  let realHint = null;
+
+  for (let i = 0; i < n; i++) {
+    const p = chain[i];
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    if (!st) {
+      realHint = null;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      isSym[i] = true;
+      exists[i] = true;
+      realHint = null;
+      continue;
+    }
+    exists[i] = true;
+    let rp = realHint;
+    realHint = null;
+    if (rp === null) {
+      try {
+        rp = realpathSync.native ? realpathSync.native(p) : realpathSync(p);
+      } catch {
+        rp = null;
+      }
+    }
+    if (rp !== null) {
+      const rn = nodePath.basename(rp);
+      if (rn) names[i] = rn;
+      const rpParent = nodePath.dirname(rp);
+      realHint = rpParent !== rp ? rpParent : null;
+    }
+  }
+
+  let out = base;
+  for (let i = n - 1; i >= 0; i--) {
+    const origName = nodePath.basename(chain[i]);
+    const nextName = isSym[i]
+      ? (findUniqueSymlinkMatch(out, origName) ?? origName)
+      : (names[i] ?? origName);
+    out = nodePath.join(out, nextName);
+    if (i > 0 && exists[i] && cache) {
+      cache.set(chain[i], out);
+    }
+  }
+  return out;
+}
+
 /**
- * The canonical URL for a resolved path: absolute and lexically normalized, so
- * two spellings of one file (`a.scss`, `./a.scss`, `dir/../a.scss`) are one
- * module — but symlinks are NOT resolved, exactly as `absolute_normalized` in
- * ../../src/importer.rs leaves them. dart-sass keeps the path a file was
- * REACHED through: a source map then names the link (a pnpm
- * `node_modules/<pkg>` path, not its `.pnpm` target), and a file reached
- * through two links is two modules.
+ * The canonical URL for a resolved path: absolute, lexically normalized, and
+ * (on Windows and macOS) resolved to its real on-disk casing without following
+ * symlinks, matching `canonicalize_path` in `../../core/src/importer.rs`.
+ * Two spellings of one file (`a.scss`, `./a.scss`, `dir/../a.scss`, or
+ * differently cased spellings on case-insensitive volumes) share one module —
+ * while symlinks stay unresolved so a source map names the link path.
  */
-function canonicalHrefFor(path) {
-  return pathToFileURL(nodePath.resolve(path)).href;
+function canonicalHrefFor(path, cache = null) {
+  let resolved = nodePath.resolve(path);
+  if (IS_WINDOWS) resolved = normalizeWindowsRootPrefix(resolved);
+  if (COULD_BE_CASE_INSENSITIVE) resolved = realCasePath(resolved, cache);
+  return pathToFileURL(resolved).href;
 }
 
 /** Read a resolved file as an importer result (`null` if it vanished). */
@@ -186,6 +328,7 @@ function loadFsPath(path) {
  */
 export function makeFsImporter(loadPaths, deps) {
   const bases = (loadPaths || []).map((p) => String(p));
+  const caseCache = new Map();
   return {
     canonicalize(url, fromImport, containingHref) {
       // Base directories: the containing file's dir (when it is a file: URL),
@@ -209,7 +352,7 @@ export function makeFsImporter(loadPaths, deps) {
         const r = resolveInBase(baseDirs[i], url, fromImport);
         if (r === "ambiguous") return null; // dart errors; we treat as a miss
         if (r) {
-          const href = canonicalHrefFor(r);
+          const href = canonicalHrefFor(r, caseCache);
           // dart's `quietDeps` rule is about how a file was REACHED, not where
           // it lives: a file found through a load path is a dependency, and so
           // is anything a dependency loads relatively — but a file the entry
@@ -296,7 +439,7 @@ function wrapFileImporter(imp, async) {
     }
     const target = fileURLToPath(fileUrl);
     const resolved = resolveInBase(nodePath.dirname(target), nodePath.basename(target), fromImport);
-    return !resolved || resolved === "ambiguous" ? null : canonicalHrefFor(resolved);
+    return !resolved || resolved === "ambiguous" ? null : canonicalHrefFor(resolved, null);
   };
   return {
     canonicalize(url, fromImport, containingHref) {

@@ -7321,4 +7321,35 @@ for (const how of ["fails-to-start", "dies"]) {
   console.log("ok: runaway recursion — Stack Overflow, sync and async, and the engine recovers");
 }
 
+// === Real on-disk casing for loadPaths and FileImporter (#332) ===
+{
+  const dir = mkdtempSync(join(tmpdir(), "sasso-realcase-"));
+  mkdirSync(join(dir, "MySub"), { recursive: true });
+  writeFileSync(join(dir, "MySub", "_MyFile.scss"), '@warn "from MyFile";\n.a { color: red; }\n');
+
+  if ((process.platform === "darwin" || process.platform === "win32") && existsSync(join(dir, "mysub", "_myfile.scss"))) {
+    const warnings = [];
+    const res = size.compileString('@use "alias-myfile" as a;\n@use "mysub/myfile" as b;\n', {
+      url: pathToFileURL(join(dir, "entry.scss")),
+      loadPaths: [dir],
+      importers: [{
+        findFileUrl(url) {
+          return url === "alias-myfile" ? pathToFileURL(join(dir, "mysub", "myfile")) : null;
+        },
+      }],
+      logger: { warn(msg) { warnings.push(msg); } },
+      sourceMap: true,
+    });
+    assert.equal(res.css, ".a {\n  color: red;\n}");
+    assert.equal(warnings.length, 1, "real-case: FileImporter and loadPaths deduplicate");
+    assert.ok(
+      res.sourceMap.sources.length === 1 && res.sourceMap.sources[0].endsWith("MySub/_MyFile.scss"),
+      `real-case: expected single MySub/_MyFile.scss source, got ${JSON.stringify(res.sourceMap.sources)}`,
+    );
+  }
+
+  rmSync(dir, { recursive: true, force: true });
+  console.log("ok: real-case canonicalization — FileImporter and loadPaths share real on-disk casing");
+}
+
 console.log("all wasm modern-API + importer + CLI + custom-function tests passed");

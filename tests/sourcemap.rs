@@ -219,15 +219,12 @@ use sasso::{
 };
 
 /// The canonical url `FsImporter` keys a resolved file by: the absolute path
-/// as it was reached, preserving real on-disk casing (no Windows lowercasing,
-/// matching dart-sass `#1169` / sasso `#332`).
+/// as it was reached, preserving symlinks and resolving real on-disk casing
+/// on Windows and macOS (matching dart-sass `#1169` / sasso `#332`).
 fn canon_key(p: std::path::PathBuf) -> String {
-    // `PathBuf::push` does not respell `/` as the platform separator, so a
-    // `join("src/sub/_p.scss")` keeps its `/` on Windows while the importer's
-    // key, built from the real path, uses `\`. Re-collecting the components
-    // respells it the way the platform does.
-    let p: std::path::PathBuf = p.components().collect();
-    p.to_string_lossy().into_owned()
+    sasso::__private::canonicalize_fs_path(&p)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Compile `src` with a source map and return `(css, decoded_mappings, raw_json)`.
@@ -1107,9 +1104,11 @@ fn sources_keep_a_symlinked_load_path_unresolved() {
         .with_url(&url)
         .with_warn_handler(std::rc::Rc::new(|_: &sasso::WarnEvent<'_>| {}));
     let r = compile_with_source_map("@import \"lib\";\n", &opts).expect("compile");
-    assert_eq!(
-        r.source_map.sources,
-        vec![dir.join("link/_lib.scss").to_string_lossy().into_owned()]
+    assert_eq!(r.source_map.sources, vec![canon_key(dir.join("link/_lib.scss"))]);
+    assert!(
+        r.source_map.sources[0].ends_with(&format!("link{}_lib.scss", std::path::MAIN_SEPARATOR)),
+        "expected symlink path preserved, got {:?}",
+        r.source_map.sources
     );
     assert_eq!(r.source_map.mappings, "AAAA;EACE");
     std::fs::remove_dir_all(&dir).ok();

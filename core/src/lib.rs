@@ -59,6 +59,7 @@ pub mod __private {
         pub use crate::pathstyle::*;
     }
     pub use crate::deprecation::DEPRECATION_IDS;
+    pub use crate::importer::canonicalize_fs_path;
 }
 
 pub use arena::{set_arena_bytes, ScopedAlloc};
@@ -259,21 +260,25 @@ pub type WarnHandler = std::rc::Rc<dyn Fn(&WarnEvent<'_>)>;
 /// evaluator's rule and needs the same one applied here — see
 /// [`Options::url`] for why a `file://` URL arrives at all.
 fn entry_frame_name(url: &str, cwd: Option<&str>) -> String {
-    let from_os;
-    let cwd = match cwd {
-        Some(c) => Some(c),
-        None => {
-            // Lossily, as the evaluator's own lookup does. `to_str` would
-            // hand back `None` for a directory with one non-UTF-8 component
-            // and leave a PARSE error absolute while an evaluation error in
-            // the same file came out relative.
-            from_os = std::env::current_dir()
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned());
-            from_os.as_deref()
-        }
+    let raw_from_os;
+    let canon_from_os;
+    let (raw_cwd, canon_cwd) = match cwd {
+        Some(c) => (Some(c), None),
+        None => match std::env::current_dir() {
+            Ok(p) => {
+                // Lossily, as the evaluator's own lookup does. `to_str` would
+                // hand back `None` for a directory with one non-UTF-8 component
+                // and leave a PARSE error absolute while an evaluation error in
+                // the same file came out relative.
+                let canon = importer::canonicalize_fs_path(&p);
+                raw_from_os = p.to_string_lossy().into_owned();
+                canon_from_os = canon.to_string_lossy().into_owned();
+                (Some(raw_from_os.as_str()), Some(canon_from_os.as_str()))
+            }
+            Err(_) => (None, None),
+        },
     };
-    pathstyle::pretty_name(pathstyle::style_for(cwd, url), url, cwd).unwrap_or_else(|| url.to_string())
+    pathstyle::pretty_name_with_cwd_fallback(url, raw_cwd, canon_cwd).unwrap_or_else(|| url.to_string())
 }
 
 /// The name a parse error's lone frame gives the entry: [`entry_frame_name`]
@@ -605,6 +610,7 @@ fn compile_inner_sm(source: &str, options: &Options<'_>) -> Result<CompileResult
     // Entered before parsing, so a compile that fails early still leaves the
     // record in its per-compilation state.
     let _dep_scope = options.quiet_deps.as_ref().map(|d| d.enter_compile());
+    let _canon_scope = importer::enter_compile_cache_scope();
     let glyphs = if options.unicode {
         diag::GlyphSet::Unicode
     } else {
@@ -694,6 +700,7 @@ fn compile_inner(source: &str, options: &Options<'_>) -> Result<String, Error> {
     // Entered before parsing, so a compile that fails early still leaves the
     // record in its per-compilation state.
     let _dep_scope = options.quiet_deps.as_ref().map(|d| d.enter_compile());
+    let _canon_scope = importer::enter_compile_cache_scope();
     let glyphs_for = || {
         if options.unicode {
             diag::GlyphSet::Unicode

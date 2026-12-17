@@ -392,6 +392,34 @@ pub fn pretty_name(style: Style, name: &str, cwd: Option<&str>) -> Option<String
     })
 }
 
+/// Like [`pretty_name`], preferring `canon_cwd` (so `FsImporter` keys resolved
+/// past 8.3 short names or mixed-case directories relativize) and falling back
+/// to `raw_cwd` when the primary choice leaves a rooted path (e.g. an
+/// uncanonicalized entry `Options::url` carrying a Windows 8.3 `RUNNER~1`
+/// segment).
+pub(crate) fn pretty_name_with_cwd_fallback(
+    key: &str,
+    raw_cwd: Option<&str>,
+    canon_cwd: Option<&str>,
+) -> Option<String> {
+    let primary_cwd = canon_cwd.or(raw_cwd);
+    let style = style_for(primary_cwd, key);
+    let named = pretty_name(style, key, primary_cwd)?;
+    if style.root_len(&named) > 0 {
+        if let (Some(raw), Some(canon)) = (raw_cwd, canon_cwd) {
+            if raw != canon {
+                let raw_style = style_for(Some(raw), key);
+                if let Some(alt) = pretty_name(raw_style, key, Some(raw)) {
+                    if raw_style.root_len(&alt) == 0 {
+                        return Some(alt);
+                    }
+                }
+            }
+        }
+    }
+    Some(named)
+}
+
 /// Which platform's rules to read a diagnostic name by.
 ///
 /// [`HOST`] is decided when the binary is COMPILED, and one build runs

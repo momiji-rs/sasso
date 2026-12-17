@@ -1343,7 +1343,7 @@ pub(crate) struct Evaluator<'a> {
     /// being made once per module loaded. `None` means nobody knows one:
     /// either the call failed, or this is a target without `getcwd` and the
     /// host passed nothing.
-    cwd_cache: std::cell::OnceCell<Option<std::path::PathBuf>>,
+    cwd_cache: std::cell::OnceCell<Option<(String, Option<String>)>>,
     /// Whether evaluation is inside a `@keyframes` body: frame blocks are not
     /// style rules in dart-sass, so nested at-rules do not bubble out of them
     /// and frame selectors get keyframe normalization (`E` -> `e`).
