@@ -522,24 +522,36 @@ pub fn canonicalize_fs_path(p: &Path) -> PathBuf {
 /// When `opt_cwd` is supplied (e.g. by the JS bridges), normalize existing
 /// absolute directories on Windows/macOS while keeping the raw string for
 /// `pretty_name_with_cwd_fallback`. When `None`, read `std::env::current_dir()`.
-pub(crate) fn resolve_cwd_pair(opt_cwd: Option<&str>) -> Option<(String, Option<String>)> {
+pub(crate) fn resolve_cwd_pair(
+    opt_cwd: Option<&str>,
+    opt_canon_cwd: Option<&str>,
+) -> Option<(String, Option<String>)> {
     match opt_cwd {
         Some(c) => {
-            let p = Path::new(c);
-            let canon = if cfg!(any(windows, target_os = "macos"))
-                && p.is_absolute()
-                && std::fs::symlink_metadata(p).is_ok()
-            {
-                Some(canonicalize_fs_path(p).to_string_lossy().into_owned())
+            let canon = if let Some(explicit) = opt_canon_cwd {
+                Some(explicit.to_string())
             } else {
-                None
+                let p = Path::new(c);
+                if cfg!(any(windows, target_os = "macos"))
+                    && p.is_absolute()
+                    && std::fs::symlink_metadata(p).is_ok()
+                {
+                    Some(canonicalize_fs_path(p).to_string_lossy().into_owned())
+                } else {
+                    None
+                }
             };
             Some((c.to_string(), canon))
         }
-        None => std::env::current_dir().ok().map(|raw| {
-            let canon = canonicalize_fs_path(&raw).to_string_lossy().into_owned();
-            (raw.to_string_lossy().into_owned(), Some(canon))
-        }),
+        None => match std::env::current_dir().ok() {
+            Some(raw) => {
+                let canon = opt_canon_cwd
+                    .map(str::to_string)
+                    .unwrap_or_else(|| canonicalize_fs_path(&raw).to_string_lossy().into_owned());
+                Some((raw.to_string_lossy().into_owned(), Some(canon)))
+            }
+            None => opt_canon_cwd.map(|canon| (canon.to_string(), Some(canon.to_string()))),
+        },
     }
 }
 

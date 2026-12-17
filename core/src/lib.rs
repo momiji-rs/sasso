@@ -159,6 +159,9 @@ pub struct Options<'a> {
     /// every frame kept an absolute path — or, for a `file://` key, only the
     /// file's own name. A host that knows better says so.
     pub cwd: Option<&'a str>,
+    /// Canonicalized (real-case, symlinks intact) form of [`Options::cwd`]
+    /// supplied by hosts without filesystem access in `core` (e.g. WASM).
+    pub(crate) canonical_cwd: Option<&'a str>,
     /// Whether to draw diagnostic snippets with Unicode box-drawing glyphs
     /// (`true`, the default) or the ASCII fallback (`false`, dart's
     /// `--no-unicode`).
@@ -259,8 +262,8 @@ pub type WarnHandler = std::rc::Rc<dyn Fn(&WarnEvent<'_>)>;
 /// frame. A parse error never reaches the evaluator, so it cannot use the
 /// evaluator's rule and needs the same one applied here — see
 /// [`Options::url`] for why a `file://` URL arrives at all.
-fn entry_frame_name(url: &str, cwd: Option<&str>) -> String {
-    let resolved = importer::resolve_cwd_pair(cwd);
+fn entry_frame_name(url: &str, cwd: Option<&str>, canonical_cwd: Option<&str>) -> String {
+    let resolved = importer::resolve_cwd_pair(cwd, canonical_cwd);
     let (raw_cwd, canon_cwd) = match resolved.as_ref() {
         Some((raw, canon)) => (Some(raw.as_str()), canon.as_deref()),
         None => (None, None),
@@ -274,7 +277,7 @@ fn entry_frame_name(url: &str, cwd: Option<&str>) -> String {
 /// #288), or `None` when the error stays the one-liner.
 fn parse_error_frame_name(options: &Options<'_>) -> Option<String> {
     match options.url {
-        Some(url) => Some(entry_frame_name(url, options.cwd)),
+        Some(url) => Some(entry_frame_name(url, options.cwd, options.canonical_cwd)),
         None if options.anonymous_diagnostics => Some("-".to_string()),
         None => None,
     }
@@ -289,6 +292,7 @@ impl Default for Options<'_> {
             url: None,
             anonymous_diagnostics: false,
             cwd: None,
+            canonical_cwd: None,
             unicode: true,
             source_map_include_sources: false,
             functions: Vec::new(),
@@ -351,6 +355,14 @@ impl<'a> Options<'a> {
     #[must_use]
     pub fn with_cwd(mut self, cwd: &'a str) -> Self {
         self.cwd = Some(cwd);
+        self
+    }
+
+    /// Supply the host's real-case canonical [`Options::cwd`] alongside the raw
+    /// spelling when `core` cannot probe the filesystem itself (WASM).
+    #[doc(hidden)]
+    pub fn __with_canonical_cwd(mut self, cwd: &'a str) -> Self {
+        self.canonical_cwd = Some(cwd);
         self
     }
 
@@ -650,6 +662,7 @@ fn compile_inner_sm(source: &str, options: &Options<'_>) -> Result<CompileResult
         importer: options.importer,
         functions: &options.functions,
         cwd: options.cwd,
+        canonical_cwd: options.canonical_cwd,
         source,
         url: entry_name,
         anonymous_entry: options.url.is_none() && options.anonymous_diagnostics,
@@ -750,6 +763,7 @@ fn compile_inner(source: &str, options: &Options<'_>) -> Result<String, Error> {
         importer: options.importer,
         functions: &options.functions,
         cwd: options.cwd,
+        canonical_cwd: options.canonical_cwd,
         source: diag_source,
         url: diag_url,
         anonymous_entry: options.url.is_none() && options.anonymous_diagnostics,

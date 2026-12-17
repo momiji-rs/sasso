@@ -7348,12 +7348,17 @@ for (const how of ["fails-to-start", "dies"]) {
       `real-case: expected single MySub/_MyFile.scss source, got ${JSON.stringify(res.sourceMap.sources)}`,
     );
 
-    // compile(path) resolves entry path and keeps symlinks unresolved.
+    // compile(path) and compileAsync(path) resolve entry path and keep symlinks unresolved.
     writeFileSync(join(dir, "MySub", "entry.scss"), '@use "myfile";\n');
     const compiled = size.compile(join(dir, "mysub", "entry.scss"), { sourceMap: true });
     assert.ok(
       compiled.loadedUrls.every((u) => u.href.includes("/MySub/")),
       `real-case: compile(path) should normalize entry & loadedUrls to /MySub/: ${JSON.stringify(compiled.loadedUrls.map((u) => u.href))}`,
+    );
+    const compiledAsync = await size.compileAsync(join(dir, "mysub", "entry.scss"), { sourceMap: true });
+    assert.ok(
+      compiledAsync.loadedUrls.every((u) => u.href.includes("/MySub/")),
+      `real-case: compileAsync(path) should normalize entry & loadedUrls to /MySub/: ${JSON.stringify(compiledAsync.loadedUrls.map((u) => u.href))}`,
     );
     assert.ok(
       canonicalFsPath(join(dir, "mysub", "_myfile.scss")).endsWith("MySub/_MyFile.scss") ||
@@ -7361,6 +7366,15 @@ for (const how of ["fails-to-start", "dies"]) {
       "canonicalFsPath resolves real casing",
     );
   }
+
+  // Probing under a regular file (ENOTDIR) must return cleanly without throwing.
+  const regFile = join(dir, "not-a-dir");
+  writeFileSync(regFile, "x");
+  assert.ok(
+    canonicalFsPath(join(regFile, "child")).endsWith("not-a-dir/child") ||
+      canonicalFsPath(join(regFile, "child")).endsWith("not-a-dir\\child"),
+    "canonicalFsPath tolerates ENOTDIR under regular file",
+  );
 
   rmSync(dir, { recursive: true, force: true });
   console.log("ok: real-case canonicalization — FileImporter and loadPaths share real on-disk casing");

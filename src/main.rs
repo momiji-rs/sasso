@@ -324,17 +324,32 @@ mod dirs_key_tests {
     use super::dirs_key;
     use std::path::Path;
 
-    /// Windows: two spellings of one directory are one key.
-    ///
-    /// The importer lowercases a canonical path there and the command line
-    /// says whatever was typed, so without the fold the same directory
-    /// enters the snapshot twice — and the copy that is not marked as ours
-    /// watches the mtime our own output moves, which is a self-recompile
-    /// loop. #146 was this mistake one layer down.
+    /// Windows: two spellings of one directory are one key when the directory
+    /// exists on a case-insensitive volume, while non-existent trailing
+    /// segments retain their authored casing rather than drifting if created
+    /// later.
     #[cfg(windows)]
     #[test]
     fn two_spellings_of_one_directory_are_one_key() {
-        assert_eq!(dirs_key(Path::new(r"SRC\Sub")), dirs_key(Path::new(r"src\sub")));
+        let dir = std::env::temp_dir().join(format!("sasso_dirs_key_win_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(r"Src\Sub")).unwrap();
+        if !dir.join(r"src\sub").is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(dirs_key(&dir.join(r"SRC\Sub")), dirs_key(&dir.join(r"src\sub")));
+        // Missing trailing segment keeps its exact case while the existing
+        // ancestor normalizes to on-disk case.
+        assert_eq!(
+            dirs_key(&dir.join(r"SRC\NewDir")),
+            dirs_key(&dir.join(r"src\NewDir"))
+        );
+        assert_ne!(
+            dirs_key(&dir.join(r"SRC\NewDir")),
+            dirs_key(&dir.join(r"src\newdir"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// …and everywhere else they are two directories, because they are two
@@ -1818,41 +1833,7 @@ impl sasso::Importer for RecordingImporter {
 /// directories.
 fn dirs_key(p: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let canon = sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(p)));
-    // On Windows, `canonicalize_fs_path` already unifies differently-cased
-    // spellings of existing case-insensitive paths while keeping case-sensitive
-    // directories distinct; only fold non-existent trailing segments so
-    // yet-to-be-created targets (e.g. `SRC\Sub` vs `src\sub`) match.
-    #[cfg(windows)]
-    {
-        if std::fs::symlink_metadata(&canon).is_ok() {
-            return canon;
-        }
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        let mut cur = canon.as_path();
-        while let Some(name) = cur.file_name() {
-            let Some(parent) = cur.parent() else {
-                break;
-            };
-            if parent.as_os_str().is_empty() || parent == cur {
-                break;
-            }
-            if std::fs::symlink_metadata(cur).is_ok() {
-                break;
-            }
-            tail.push(name.to_os_string());
-            cur = parent;
-        }
-        let mut out = cur.to_path_buf();
-        for seg in tail.into_iter().rev() {
-            out.push(seg.to_string_lossy().to_lowercase());
-        }
-        return out;
-    }
-    #[cfg(not(windows))]
-    {
-        canon
-    }
+    sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(p)))
 }
 
 /// How many hops to follow before deciding the chain does not end.

@@ -19,7 +19,6 @@ const {
   statSync,
   existsSync,
   readdirSync,
-  lstatSync,
   mkdirSync,
   realpathSync,
   readlinkSync,
@@ -1528,34 +1527,14 @@ async function loadWatchModules() {
       import("./_poller.mjs"),
       import("./_baseline.mjs"),
       import("./_watchers.mjs"),
-      import("./_importer.mjs"),
+      import("./_realpath.mjs"),
     ]);
 }
 function runWatch(jobs, common, opts) {
   // Watch key aligned with `dirs_key` in ../../src/main.rs: real on-disk
-  // casing on Windows and macOS (symlinks preserved), with only non-existent
-  // trailing segments lowercased on Windows so case-sensitive Windows
-  // directories stay distinct.
-  const watchKey = (p) => {
-    const canon = canonicalFsPath(p);
-    if (process.platform !== "win32") return canon;
-    if (lstatSync(canon, { throwIfNoEntry: false })) return canon;
-    const tail = [];
-    let cur = canon;
-    while (true) {
-      const parent = dirname(cur);
-      const name = basename(cur);
-      if (!name || parent === cur) break;
-      if (lstatSync(cur, { throwIfNoEntry: false })) break;
-      tail.push(name);
-      cur = parent;
-    }
-    let out = cur;
-    for (let i = tail.length - 1; i >= 0; i--) {
-      out = join(out, tail[i].toLowerCase());
-    }
-    return out;
-  };
+  // casing on Windows and macOS (symlinks preserved); non-existent segments
+  // retain their authored casing.
+  const watchKey = (p) => canonicalFsPath(p);
   // `--poll` is the native watcher OFF, `--no-poll` is the sweep off, and
   // by default both run: see the flag's own comment, and `_poller.mjs` for
   // why one of them cannot be trusted alone.
@@ -1752,6 +1731,7 @@ function runWatch(jobs, common, opts) {
   let neighbours = new Map();
   const surveyNeighbours = (dirs) => {
     const seen = new Map();
+    const sweepCache = new Map();
     for (const d of dirs) {
       let entries;
       try {
@@ -1759,12 +1739,13 @@ function runWatch(jobs, common, opts) {
       } catch {
         continue; // vanished; the next event will notice
       }
+      const dirKey = canonicalFsPath(d, sweepCache);
       for (const entry of entries) {
         // The filesystem importer tries stylesheet suffixes, including for
         // partials and index files. Directory and symlink names can be
         // arbitrary. An explicit input already has its own file stamp.
         if (entry.isFile() && !isStylesheetName(entry.name)) continue;
-        const full = watchKey(join(d, entry.name));
+        const full = join(dirKey, entry.name);
         if (allOurs.has(full)) continue;
         let st;
         try {

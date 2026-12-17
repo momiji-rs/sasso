@@ -2201,7 +2201,7 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn pretty_name(&self, key: &str) -> Option<String> {
         let cached = self
             .cwd_cache
-            .get_or_init(|| crate::importer::resolve_cwd_pair(self.options.cwd));
+            .get_or_init(|| crate::importer::resolve_cwd_pair(self.options.cwd, self.options.canonical_cwd));
         let (raw_cwd, canon_cwd) = match cached.as_ref() {
             Some((raw, canon)) => (Some(raw.as_str()), canon.as_deref()),
             None => (None, None),
