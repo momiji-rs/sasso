@@ -464,8 +464,7 @@ pub extern "C" fn sasso_compile5(
     let canon_cwd: &str = if canon_cwd_ptr.is_null() || canon_cwd_len == 0 {
         ""
     } else {
-        std::str::from_utf8(unsafe { std::slice::from_raw_parts(canon_cwd_ptr, canon_cwd_len) })
-            .unwrap_or("")
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(canon_cwd_ptr, canon_cwd_len) }).unwrap_or("")
     };
 
     let syntax = match syntax {
