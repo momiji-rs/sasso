@@ -891,4 +891,44 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn real_case_path_caches_ancestors_and_keeps_symlinks() {
+        let dir = scratch("real_case_cache");
+        let sub = dir.join("MySub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file_a = sub.join("_A.scss");
+        let file_b = sub.join("_B.scss");
+        std::fs::write(&file_a, "").unwrap();
+        std::fs::write(&file_b, "").unwrap();
+
+        let cache = RealCaseCache::default();
+        let sep = std::path::MAIN_SEPARATOR;
+        let res_a = real_case_path(&file_a, &cache);
+        let res_b = real_case_path(&file_b, &cache);
+        assert!(
+            res_a.to_string_lossy().ends_with(&format!("MySub{sep}_A.scss")),
+            "unexpected res_a: {res_a:?}"
+        );
+        assert!(
+            res_b.to_string_lossy().ends_with(&format!("MySub{sep}_B.scss")),
+            "unexpected res_b: {res_b:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            let target_dir = dir.join("RealTargetDir");
+            std::fs::create_dir_all(&target_dir).unwrap();
+            std::fs::write(target_dir.join("_RealFile.scss"), "").unwrap();
+            std::os::unix::fs::symlink(&target_dir, dir.join("SymDir")).unwrap();
+
+            let res_sym = real_case_path(&dir.join("SymDir/_RealFile.scss"), &cache);
+            assert!(
+                res_sym.to_string_lossy().ends_with("SymDir/_RealFile.scss"),
+                "symlink should not be dereferenced: {res_sym:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
