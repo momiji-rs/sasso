@@ -16,6 +16,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as size from "./npm/sasso.mjs";
 import * as speed from "./npm/sasso.speed.mjs";
+import { canonicalFsPath } from "./npm/_importer.mjs";
 
 // Every CLI case below is about what `cli.mjs` ITSELF does, so delegation to a
 // release binary is off for all of them and switched back on only by the cases
@@ -7345,6 +7346,19 @@ for (const how of ["fails-to-start", "dies"]) {
     assert.ok(
       res.sourceMap.sources.length === 1 && res.sourceMap.sources[0].endsWith("MySub/_MyFile.scss"),
       `real-case: expected single MySub/_MyFile.scss source, got ${JSON.stringify(res.sourceMap.sources)}`,
+    );
+
+    // compile(path) resolves entry path and keeps symlinks unresolved.
+    writeFileSync(join(dir, "MySub", "entry.scss"), '@use "myfile";\n');
+    const compiled = size.compile(join(dir, "mysub", "entry.scss"), { sourceMap: true });
+    assert.ok(
+      compiled.loadedUrls.every((u) => u.href.includes("/MySub/")),
+      `real-case: compile(path) should normalize entry & loadedUrls to /MySub/: ${JSON.stringify(compiled.loadedUrls.map((u) => u.href))}`,
+    );
+    assert.ok(
+      canonicalFsPath(join(dir, "mysub", "_myfile.scss")).endsWith("MySub/_MyFile.scss") ||
+        canonicalFsPath(join(dir, "mysub", "_myfile.scss")).endsWith("MySub\\_MyFile.scss"),
+      "canonicalFsPath resolves real casing",
     );
   }
 

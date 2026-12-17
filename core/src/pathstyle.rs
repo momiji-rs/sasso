@@ -392,11 +392,11 @@ pub fn pretty_name(style: Style, name: &str, cwd: Option<&str>) -> Option<String
     })
 }
 
-/// Like [`pretty_name`], preferring `canon_cwd` (so `FsImporter` keys resolved
-/// past 8.3 short names or mixed-case directories relativize) and falling back
-/// to `raw_cwd` when the primary choice leaves a rooted path (e.g. an
-/// uncanonicalized entry `Options::url` carrying a Windows 8.3 `RUNNER~1`
-/// segment).
+/// Like [`pretty_name`], comparing both `canon_cwd` (so `FsImporter` keys
+/// resolved past 8.3 short names or mixed-case directories relativize) and
+/// `raw_cwd` (so an uncanonicalized entry `Options::url` carrying e.g. a
+/// Windows 8.3 `RUNNER~1` segment still gets its short relative spelling),
+/// and picking the shorter relative result.
 pub(crate) fn pretty_name_with_cwd_fallback(
     key: &str,
     raw_cwd: Option<&str>,
@@ -405,14 +405,19 @@ pub(crate) fn pretty_name_with_cwd_fallback(
     let primary_cwd = canon_cwd.or(raw_cwd);
     let style = style_for(primary_cwd, key);
     let named = pretty_name(style, key, primary_cwd)?;
-    if style.root_len(&named) > 0 {
-        if let (Some(raw), Some(canon)) = (raw_cwd, canon_cwd) {
-            if raw != canon {
-                let raw_style = style_for(Some(raw), key);
-                if let Some(alt) = pretty_name(raw_style, key, Some(raw)) {
-                    if raw_style.root_len(&alt) == 0 {
-                        return Some(alt);
-                    }
+    if let (Some(raw), Some(canon)) = (raw_cwd, canon_cwd) {
+        if raw != canon {
+            let raw_style = style_for(Some(raw), key);
+            if let Some(alt) = pretty_name(raw_style, key, Some(raw)) {
+                let named_rel = style.root_len(&named) == 0;
+                let alt_rel = raw_style.root_len(&alt) == 0;
+                let prefer_alt = (!named_rel && alt_rel)
+                    || (named_rel
+                        && alt_rel
+                        && (raw_style.segments(&alt).count(), alt.len())
+                            < (style.segments(&named).count(), named.len()));
+                if prefer_alt {
+                    return Some(alt);
                 }
             }
         }
@@ -1025,6 +1030,26 @@ mod tests {
             )
             .as_deref(),
             Some(r"C:\work\a.scss"),
+        );
+    }
+
+    /// Host-independent regression for Windows 8.3 `raw_cwd` vs canonicalized
+    /// `canon_cwd`: an uncanonicalized entry under `raw_cwd` picks `entry.scss`
+    /// over `..\..\RUNNER~1\work\entry.scss`, while a resolved dependency under
+    /// `canon_cwd` picks `_dep.scss` over `..\..\RunnerAdmin\work\_dep.scss`.
+    #[test]
+    fn cwd_fallback_prefers_shorter_relative_path() {
+        let raw_cwd = Some(r"C:\Users\RUNNER~1\work");
+        let canon_cwd = Some(r"C:\Users\RunnerAdmin\work");
+        assert_eq!(
+            super::pretty_name_with_cwd_fallback(r"C:\Users\RUNNER~1\work\entry.scss", raw_cwd, canon_cwd)
+                .as_deref(),
+            Some("entry.scss"),
+        );
+        assert_eq!(
+            super::pretty_name_with_cwd_fallback(r"C:\Users\RunnerAdmin\work\_dep.scss", raw_cwd, canon_cwd)
+                .as_deref(),
+            Some("_dep.scss"),
         );
     }
 }

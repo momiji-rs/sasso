@@ -36,6 +36,7 @@ import { resolve as resolvePath } from "node:path";
 import os from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import {
+  canonicalFsPath,
   isThenable,
   makeFsImporter,
   normalizeImporter,
@@ -867,7 +868,7 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
    */
   function currentDirectory() {
     try {
-      return typeof process !== "undefined" && process.cwd ? process.cwd() : null;
+      return typeof process !== "undefined" && process.cwd ? canonicalFsPath(process.cwd()) : null;
     } catch {
       return null;
     }
@@ -972,9 +973,9 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
   function compile(path, options = {}) {
     const fsPath = toFsPath(path);
     const source = readEntry(fsPath);
-    // The entry keeps the path it was NAMED by (absolute and normalized, but
-    // symlinks intact), like every other load — see `canonicalHrefFor`.
-    const entryPath = resolvePath(fsPath);
+    // The entry keeps the path it was NAMED by (absolute, normalized, and
+    // real-cased on Windows/macOS, symlinks intact), like every other load.
+    const entryPath = canonicalFsPath(fsPath);
     const entryHref = toFileUrl(entryPath).href;
     const syntax = options.syntax != null ? syntaxCode(options.syntax) : syntaxForPath(entryPath);
     const chain = buildChain(options, false);

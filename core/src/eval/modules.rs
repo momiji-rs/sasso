@@ -2199,15 +2199,9 @@ impl<'a> Evaluator<'a> {
     /// must produce the frame dart produces. `None` is "not a file": a
     /// `data:` URL, or a custom importer's key, which keep their own rule.
     pub(crate) fn pretty_name(&self, key: &str) -> Option<String> {
-        let cached = self.cwd_cache.get_or_init(|| match self.options.cwd {
-            Some(c) => Some((c.to_string(), None)),
-            None => std::env::current_dir().ok().map(|raw| {
-                let canon = crate::importer::canonicalize_fs_path(&raw);
-                let raw_s = raw.to_string_lossy().into_owned();
-                let canon_s = canon.to_string_lossy().into_owned();
-                (raw_s, Some(canon_s))
-            }),
-        });
+        let cached = self
+            .cwd_cache
+            .get_or_init(|| crate::importer::resolve_cwd_pair(self.options.cwd));
         let (raw_cwd, canon_cwd) = match cached.as_ref() {
             Some((raw, canon)) => (Some(raw.as_str()), canon.as_deref()),
             None => (None, None),

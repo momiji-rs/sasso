@@ -19,6 +19,7 @@ const {
   statSync,
   existsSync,
   readdirSync,
+  lstatSync,
   mkdirSync,
   realpathSync,
   readlinkSync,
@@ -1517,9 +1518,9 @@ function isFresh(output, input, deps) {
 // Its six modules are loaded by `loadWatchModules`, only for `--watch`: a
 // static import put them on every run's startup, including one that just hands
 // its command line to the binary.
-let triggersRecompile, coalesce, makeProbe, makePoller, baselineFor, makeWatchers;
+let triggersRecompile, coalesce, makeProbe, makePoller, baselineFor, makeWatchers, canonicalFsPath;
 async function loadWatchModules() {
-  [{ triggersRecompile }, { coalesce }, { makeProbe }, { makePoller }, { baselineFor }, { makeWatchers }] =
+  [{ triggersRecompile }, { coalesce }, { makeProbe }, { makePoller }, { baselineFor }, { makeWatchers }, { canonicalFsPath }] =
     await Promise.all([
       import("./_watchfilter.mjs"),
       import("./_coalesce.mjs"),
@@ -1527,9 +1528,34 @@ async function loadWatchModules() {
       import("./_poller.mjs"),
       import("./_baseline.mjs"),
       import("./_watchers.mjs"),
+      import("./_importer.mjs"),
     ]);
 }
 function runWatch(jobs, common, opts) {
+  // Watch key aligned with `dirs_key` in ../../src/main.rs: real on-disk
+  // casing on Windows and macOS (symlinks preserved), with only non-existent
+  // trailing segments lowercased on Windows so case-sensitive Windows
+  // directories stay distinct.
+  const watchKey = (p) => {
+    const canon = canonicalFsPath(p);
+    if (process.platform !== "win32") return canon;
+    if (lstatSync(canon, { throwIfNoEntry: false })) return canon;
+    const tail = [];
+    let cur = canon;
+    while (true) {
+      const parent = dirname(cur);
+      const name = basename(cur);
+      if (!name || parent === cur) break;
+      if (lstatSync(cur, { throwIfNoEntry: false })) break;
+      tail.push(name);
+      cur = parent;
+    }
+    let out = cur;
+    for (let i = tail.length - 1; i >= 0; i--) {
+      out = join(out, tail[i].toLowerCase());
+    }
+    return out;
+  };
   // `--poll` is the native watcher OFF, `--no-poll` is the sweep off, and
   // by default both run: see the flag's own comment, and `_poller.mjs` for
   // why one of them cannot be trusted alone.
@@ -1554,7 +1580,7 @@ function runWatch(jobs, common, opts) {
   // created later in `inc/` is in a directory nobody is watching. Widening
   // the filter cannot help — there is no watcher on that directory at all.
   // dart watches load paths too (measured: it sees this, we did not).
-  const loadPathDirs = (common.loadPaths || []).map((d) => resolve(d));
+  const loadPathDirs = (common.loadPaths || []).map((d) => canonicalFsPath(d));
 
   const units = jobs.map(({ input, output }, index) => ({
     index,
@@ -1608,21 +1634,20 @@ function runWatch(jobs, common, opts) {
     // happened. The directory watcher stayed in place, but the filename
     // filter below no longer recognised the dependency, so fixing the file
     // you had just broken did nothing — measured, and dart recovers.
-    known: new Set([pathKey(input)]),
-    // The directories this job follows, as `pathKey`s: its files' and the
+    known: new Set([watchKey(input)]),
+    // The directories this job follows, as `watchKey`s: its files' and the
     // load paths. Recomputed with `known`, because every event asks it.
-    dirs: new Set([pathKey(dirname(pathKey(input))), ...loadPathDirs.map(pathKey)]),
+    dirs: new Set([watchKey(dirname(watchKey(input))), ...loadPathDirs.map(watchKey)]),
     // While a compile is failing, anything in a watched directory may be the
     // fix: the file you broke, or a file that was missing and has just been
     // created. Filtering by `known` cannot see the second of those.
     failing: false,
     // Except our own output, which lands in a watched directory and would
     // otherwise retrigger the compile that wrote it, forever.
-    // `pathKey`, not `resolve`: it lowercases on Windows, where `SRC/a.scss`
-    // and `src/a.scss` are one file. Comparing raw `resolve()` strings meant
-    // a differently-cased spelling missed `ours`, and while `failing` the
-    // output's own removal could then retrigger the watch.
-    ours: new Set([pathKey(output), `${pathKey(output)}.map`]),
+    // `watchKey` matches `FsImporter` real casing on Windows/macOS and folds
+    // non-existent Windows paths so a differently-cased spelling does not miss
+    // `ours` and retrigger the watch while `failing`.
+    ours: new Set([watchKey(output), `${watchKey(output)}.map`]),
   }));
   // Every job's output, which is ALSO noise to every other job — unless that
   // job reads it. Two failing jobs writing error stylesheets beside each
@@ -1630,16 +1655,16 @@ function runWatch(jobs, common, opts) {
   const allOurs = new Set(units.flatMap((u) => [...u.ours]));
   const oursFor = (u) => ({ has: (p) => u.ours.has(p) || (allOurs.has(p) && !u.known.has(p)) });
   const setKnown = (u, loadedUrls) => {
-    const files = new Set([pathKey(u.input)]);
+    const files = new Set([watchKey(u.input)]);
     for (const url of loadedUrls) {
       try {
-        files.add(pathKey(fileURLToPath(url)));
+        files.add(watchKey(fileURLToPath(url)));
       } catch {
         // non-file URL (a virtual importer) — nothing to watch
       }
     }
     u.known = files;
-    u.dirs = new Set([...[...files].map((f) => pathKey(dirname(f))), ...loadPathDirs.map(pathKey)]);
+    u.dirs = new Set([...[...files].map((f) => watchKey(dirname(f))), ...loadPathDirs.map(watchKey)]);
   };
   // The union of every job's files and directories, rebuilt once per round
   // rather than once per question: the sweep asks both every tick.
@@ -1652,8 +1677,8 @@ function runWatch(jobs, common, opts) {
   recount();
 
   const aliasesASource = (u) => {
-    const dest = pathKey(u.output);
-    if (dest === pathKey(u.input) || u.known.has(dest)) return true;
+    const dest = watchKey(u.output);
+    if (dest === watchKey(u.input) || u.known.has(dest)) return true;
     // …and through any symlink, because two names for one file is the
     // other way to reach it. `out.css -> main.scss` passes the comparison
     // above and then overwrites the stylesheet with its own CSS.
@@ -1739,7 +1764,7 @@ function runWatch(jobs, common, opts) {
         // partials and index files. Directory and symlink names can be
         // arbitrary. An explicit input already has its own file stamp.
         if (entry.isFile() && !isStylesheetName(entry.name)) continue;
-        const full = pathKey(join(d, entry.name));
+        const full = watchKey(join(d, entry.name));
         if (allOurs.has(full)) continue;
         let st;
         try {
@@ -1775,7 +1800,7 @@ function runWatch(jobs, common, opts) {
     return moved;
   };
   const readersOf = (path, arrivedOrLeft) => {
-    const dir = pathKey(dirname(path));
+    const dir = watchKey(dirname(path));
     return units.filter((u) => u.known.has(path) || ((arrivedOrLeft || u.failing) && u.dirs.has(dir)));
   };
   /**
@@ -1858,7 +1883,7 @@ function runWatch(jobs, common, opts) {
     }
     const files = new Map();
     for (const f of everyKnown) files.set(f, keepFiles.has(f) ? stamps.get(f) : mtime(f));
-    const survey = surveyNeighbours(keepDirs.size ? [...dirs].filter((d) => !keepDirs.has(pathKey(d))) : dirs);
+    const survey = surveyNeighbours(keepDirs.size ? [...dirs].filter((d) => !keepDirs.has(watchKey(d))) : dirs);
     if (keepDirs.size) {
       for (const [f, stamp] of neighbours) {
         const dir = dirname(f);
@@ -1928,7 +1953,7 @@ function runWatch(jobs, common, opts) {
 
   /** One event from one watched directory. */
   const onDirEvent = (d, fn) => {
-    const dir = pathKey(d);
+    const dir = watchKey(d);
     const following = units.filter((u) => u.dirs.has(dir));
     // The first nameless event cannot be judged — there is no snapshot
     // to compare against, because taking one before ever seeing such an
@@ -1942,7 +1967,7 @@ function runWatch(jobs, common, opts) {
       schedule();
       return;
     }
-    const path = fn ? pathKey(join(d, fn)) : null;
+    const path = fn ? watchKey(join(d, fn)) : null;
     // One survey per event, however many failing jobs ask for it.
     let elsewhere;
     const anythingElseChanged = () => (elsewhere ??= neighbourChanges().length > 0);
@@ -2212,8 +2237,8 @@ function runWatch(jobs, common, opts) {
   let created = [];
   let settles = 0;
   const wakeReaders = (provisional) => {
-    const reads = (v, w) => v.known.has(pathKey(w.output)) && !(collides && v.settledAt > w.settledAt);
-    const beside = (v, w) => v.failing && created.includes(w) && v.dirs.has(pathKey(dirname(pathKey(w.output))));
+    const reads = (v, w) => v.known.has(watchKey(w.output)) && !(collides && v.settledAt > w.settledAt);
+    const beside = (v, w) => v.failing && created.includes(w) && v.dirs.has(watchKey(dirname(watchKey(w.output))));
     const woken = units.filter((v) => wrote.some((w) => w !== v && (reads(v, w) || beside(v, w))));
     if (!reach(woken)) return;
     // A provisional round is always followed by its catch-up, which

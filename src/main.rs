@@ -1818,14 +1818,41 @@ impl sasso::Importer for RecordingImporter {
 /// directories.
 fn dirs_key(p: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    // Resolve real on-disk casing on Windows and macOS (symlinks preserved)
-    // before `path_key`: on case-insensitive macOS volumes `FsImporter` keys
-    // dependencies by on-disk `Src`, whereas CLI flags may spell `src`. Without
-    // matching real casing here, `--watch --no-error-css` output exclusion
-    // misses when an error removes an output file and triggers an extra build.
-    path_key(&sasso::__private::canonicalize_fs_path(&normalize_path(
-        &cwd.join(p),
-    )))
+    let canon = sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(p)));
+    // On Windows, `canonicalize_fs_path` already unifies differently-cased
+    // spellings of existing case-insensitive paths while keeping case-sensitive
+    // directories distinct; only fold non-existent trailing segments so
+    // yet-to-be-created targets (e.g. `SRC\Sub` vs `src\sub`) match.
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(&canon).is_ok() {
+            return canon;
+        }
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        let mut cur = canon.as_path();
+        while let Some(name) = cur.file_name() {
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            if parent.as_os_str().is_empty() || parent == cur {
+                break;
+            }
+            if std::fs::symlink_metadata(cur).is_ok() {
+                break;
+            }
+            tail.push(name.to_os_string());
+            cur = parent;
+        }
+        let mut out = cur.to_path_buf();
+        for seg in tail.into_iter().rev() {
+            out.push(seg.to_string_lossy().to_lowercase());
+        }
+        return out;
+    }
+    #[cfg(not(windows))]
+    {
+        canon
+    }
 }
 
 /// How many hops to follow before deciding the chain does not end.
@@ -3477,6 +3504,12 @@ fn adjust_sources(
     mode: SourceMapUrls,
 ) -> Vec<String> {
     let cwd = sasso::__private::canonicalize_fs_path(&std::env::current_dir().unwrap_or_default());
+    let map_dir = match mode {
+        SourceMapUrls::Relative => Some(sasso::__private::canonicalize_fs_path(&normalize_path(
+            &cwd.join(map_path.parent().unwrap_or(Path::new(""))),
+        ))),
+        SourceMapUrls::Absolute => None,
+    };
     sources
         .iter()
         .map(|src| {
@@ -3488,21 +3521,16 @@ fn adjust_sources(
             // Treat each as a filesystem path relative to cwd.
             let raw: &str = if src == "stdin" { input_url } else { src.as_str() };
             let abs = sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(raw)));
-            match mode {
-                SourceMapUrls::Absolute => file_url(&abs),
-                SourceMapUrls::Relative => {
-                    let map_dir = sasso::__private::canonicalize_fs_path(&normalize_path(
-                        &cwd.join(map_path.parent().unwrap_or(Path::new(""))),
-                    ));
-                    match relative_path(&map_dir, &abs) {
-                        Some(rel) => encode_url_path(&rel),
-                        // A source on another drive or share: dart's `p.relative`
-                        // returns the absolute path there and `p.toUri` spells it
-                        // as a `file:` URL. A `..` chain across roots would name
-                        // nothing at all.
-                        None => file_url(&abs),
-                    }
-                }
+            match map_dir.as_deref() {
+                None => file_url(&abs),
+                Some(dir) => match relative_path(dir, &abs) {
+                    Some(rel) => encode_url_path(&rel),
+                    // A source on another drive or share: dart's `p.relative`
+                    // returns the absolute path there and `p.toUri` spells it
+                    // as a `file:` URL. A `..` chain across roots would name
+                    // nothing at all.
+                    None => file_url(&abs),
+                },
             }
         })
         .collect()

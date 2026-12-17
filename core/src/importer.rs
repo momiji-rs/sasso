@@ -488,7 +488,7 @@ impl FsImporter {
     fn canonicalize_path(&self, p: &Path) -> String {
         let normalized = lexical_absolute_normalized(p);
         #[cfg(windows)]
-        let normalized = match normalized.to_str().and_then(normalize_windows_root_prefix) {
+        let normalized = match normalized.to_str().and_then(uppercase_windows_drive) {
             Some(up) => PathBuf::from(up),
             None => normalized,
         };
@@ -508,13 +508,39 @@ impl FsImporter {
 pub fn canonicalize_fs_path(p: &Path) -> PathBuf {
     let normalized = lexical_absolute_normalized(p);
     #[cfg(windows)]
-    let normalized = match normalized.to_str().and_then(normalize_windows_root_prefix) {
+    let normalized = match normalized.to_str().and_then(uppercase_windows_drive) {
         Some(up) => PathBuf::from(up),
         None => normalized,
     };
     #[cfg(any(windows, target_os = "macos"))]
     let normalized = real_case_path(&normalized, None);
     normalized
+}
+
+/// Return `(raw_cwd, canon_cwd)` for diagnostic frame relativization.
+///
+/// When `opt_cwd` is supplied (e.g. by the JS bridges), normalize existing
+/// absolute directories on Windows/macOS while keeping the raw string for
+/// `pretty_name_with_cwd_fallback`. When `None`, read `std::env::current_dir()`.
+pub(crate) fn resolve_cwd_pair(opt_cwd: Option<&str>) -> Option<(String, Option<String>)> {
+    match opt_cwd {
+        Some(c) => {
+            let p = Path::new(c);
+            let canon = if cfg!(any(windows, target_os = "macos"))
+                && p.is_absolute()
+                && std::fs::symlink_metadata(p).is_ok()
+            {
+                Some(canonicalize_fs_path(p).to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            Some((c.to_string(), canon))
+        }
+        None => std::env::current_dir().ok().map(|raw| {
+            let canon = canonicalize_fs_path(&raw).to_string_lossy().into_owned();
+            (raw.to_string_lossy().into_owned(), Some(canon))
+        }),
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -618,65 +644,21 @@ impl RealCaseCache {
     }
 }
 
-/// Normalize Windows root prefixes so differently-cased drive letters or UNC
-/// `\\server\share` prefixes produce one key:
-/// - `c:\...`, `\\?\c:\...`, `\\.\c:\...` -> uppercase drive letter
-/// - `\\SERVER\Share\...`, `\\?\UNC\SERVER\Share\...` -> lowercase server and share
-///
-/// Returns `None` when no normalization is needed.
+/// Uppercase a leading Windows drive letter (`c:\...` -> `C:\...`), matching
+/// Dart Sass 1.104.1 `lib/src/io.dart:37-42`. UNC (`\\SERVER\Share\...`,
+/// `\\?\UNC\SERVER\Share\...`) and verbatim (`\\?\c:\...`, `\\.\c:\...`) roots
+/// keep their spelling unchanged.
 #[cfg(any(windows, test))]
-fn normalize_windows_root_prefix(s: &str) -> Option<String> {
+fn uppercase_windows_drive(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
-    // 1. Verbatim UNC: `\\?\UNC\server\share...`
-    if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) {
-        return lowercase_unc_prefix(s, 8);
-    }
-    // 2. Drive letter: `c:\...`, `\\?\c:\...`, `\\.\c:\...`
-    let idx = if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
-        4
+    if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
+        let mut out = String::with_capacity(s.len());
+        out.push((bytes[0] as char).to_ascii_uppercase());
+        out.push_str(&s[1..]);
+        Some(out)
     } else {
-        0
-    };
-    if let Some(&drive) = bytes.get(idx) {
-        if drive.is_ascii_lowercase() && bytes.get(idx + 1) == Some(&b':') {
-            let mut out = String::with_capacity(s.len());
-            out.push_str(&s[..idx]);
-            out.push((drive as char).to_ascii_uppercase());
-            out.push_str(&s[idx + 1..]);
-            return Some(out);
-        }
-        if bytes.get(idx + 1) == Some(&b':') {
-            return None;
-        }
+        None
     }
-    // 3. Standard UNC: `\\server\share...` (skipping `\\?\` and `\\.\`)
-    if idx == 0 && (s.starts_with(r"\\") || s.starts_with("//")) {
-        return lowercase_unc_prefix(s, 2);
-    }
-    None
-}
-
-#[cfg(any(windows, test))]
-fn lowercase_unc_prefix(s: &str, start: usize) -> Option<String> {
-    let rest = &s[start..];
-    let is_sep = |c: char| c == '\\' || c == '/';
-    let sep1 = rest.find(is_sep)?;
-    let after_server = &rest[sep1 + 1..];
-    if after_server.is_empty() {
-        return None;
-    }
-    let share_len = after_server.find(is_sep).unwrap_or(after_server.len());
-    let unc_end = start + sep1 + 1 + share_len;
-    let head = &s[start..unc_end];
-    let lowered = head.to_lowercase();
-    if lowered == head {
-        return None;
-    }
-    let mut out = String::with_capacity(s.len());
-    out.push_str(&s[..start]);
-    out.push_str(&lowered);
-    out.push_str(&s[unc_end..]);
-    Some(out)
 }
 
 /// Resolve `path` to its real on-disk casing iteratively (O(1) stack space)
@@ -762,23 +744,29 @@ fn real_case_path(path: &Path, cache: Option<(&RealCaseCache, u64)>) -> PathBuf 
 /// Find the unique directory entry in `dir` that refers to the same symlink
 /// as `target` without dereferencing it.
 ///
-/// On Unix this compares `(dev, ino)` from `lstat`, which matches kernel
-/// equivalence exactly (case-insensitivity, NFC/NFD, APFS `ſ`/`s`) while
+/// Checks exact names across `read_dir` before touching any sibling metadata so
+/// exactly-spelled symlinks pay zero `lstat` calls. Only when no exact name
+/// matches does it compare `(dev, ino)` from `lstat`, which matches kernel
+/// equivalence on macOS/Unix (case-insensitivity, NFC/NFD, APFS `ſ`/`s`) while
 /// never collapsing distinct entries on case-sensitive volumes.
 #[cfg(unix)]
 #[cfg(any(windows, target_os = "macos", test))]
 fn find_unique_symlink_match(dir: &Path, target: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     use std::os::unix::fs::MetadataExt;
-    let target_meta = std::fs::symlink_metadata(dir.join(target)).ok()?;
-    let target_id = (target_meta.dev(), target_meta.ino());
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut matched = None;
+    let mut names = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name == target {
             return Some(name);
         }
-        if let Ok(meta) = entry.metadata() {
+        names.push(name);
+    }
+    let target_meta = std::fs::symlink_metadata(dir.join(target)).ok()?;
+    let target_id = (target_meta.dev(), target_meta.ino());
+    let mut matched = None;
+    for name in names {
+        if let Ok(meta) = std::fs::symlink_metadata(dir.join(&name)) {
             if (meta.dev(), meta.ino()) == target_id {
                 if matched.is_some() {
                     return None;
@@ -791,17 +779,22 @@ fn find_unique_symlink_match(dir: &Path, target: &std::ffi::OsStr) -> Option<std
 }
 
 /// Windows counterpart to [`find_unique_symlink_match`]: checks exact spelling
-/// first, then falls back to a unique case-insensitive match in `dir`.
+/// first across all entries, then falls back to a unique Windows-equivalent
+/// case-insensitive match in `dir`.
 #[cfg(not(unix))]
 #[cfg(any(windows, target_os = "macos", test))]
 fn find_unique_symlink_match(dir: &Path, target: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut matched = None;
+    let mut names = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name == target {
             return Some(name);
         }
+        names.push(name);
+    }
+    let mut matched = None;
+    for name in names {
         if os_str_eq_ignore_case(&name, target) {
             if matched.is_some() {
                 return None;
@@ -813,19 +806,49 @@ fn find_unique_symlink_match(dir: &Path, target: &std::ffi::OsStr) -> Option<std
 }
 
 #[cfg(any(windows, test))]
+fn single_char_upper(c: char) -> Option<char> {
+    let mut upper = c.to_uppercase();
+    let first = upper.next()?;
+    if upper.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+/// 1-to-1 Windows filename case equivalence: ASCII folds with ASCII, non-ASCII
+/// folds only when both characters have the same single-character uppercase
+/// mapping (excluding multi-char expansions like `'ß'` -> `"SS"` and mixed
+/// ASCII/non-ASCII like `'ſ'` vs `'s'`).
+#[cfg(any(windows, test))]
 fn os_str_eq_ignore_case(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     if a == b {
         return true;
     }
-    match (a.to_str(), b.to_str()) {
-        (Some(sa), Some(sb)) => {
-            if sa.is_ascii() && sb.is_ascii() {
-                sa.eq_ignore_ascii_case(sb)
-            } else {
-                sa.to_uppercase() == sb.to_uppercase() || sa.to_lowercase() == sb.to_lowercase()
+    let (Some(sa), Some(sb)) = (a.to_str(), b.to_str()) else {
+        return false;
+    };
+    let mut ca = sa.chars();
+    let mut cb = sb.chars();
+    loop {
+        match (ca.next(), cb.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) => {
+                let eq = if x == y {
+                    true
+                } else if x.is_ascii() && y.is_ascii() {
+                    x.eq_ignore_ascii_case(&y)
+                } else if !x.is_ascii() && !y.is_ascii() {
+                    matches!((single_char_upper(x), single_char_upper(y)), (Some(ux), Some(uy)) if ux == uy)
+                } else {
+                    false
+                };
+                if !eq {
+                    return false;
+                }
             }
+            _ => return false,
         }
-        _ => false,
     }
 }
 
@@ -938,33 +961,17 @@ mod tests {
     }
 
     #[test]
-    fn normalize_windows_root_prefix_normalizes_drives_and_unc() {
+    fn uppercase_windows_drive_matches_dart_sass_root_prefix_rule() {
+        assert_eq!(uppercase_windows_drive(r"c:\a\b").as_deref(), Some(r"C:\a\b"));
+        assert_eq!(uppercase_windows_drive(r"C:\a\b"), None);
+        assert_eq!(uppercase_windows_drive(r"\\?\c:\a\b"), None);
+        assert_eq!(uppercase_windows_drive(r"\\.\d:\x"), None);
+        assert_eq!(uppercase_windows_drive(r"\\SERVER\Share\MySub\a.scss"), None);
         assert_eq!(
-            normalize_windows_root_prefix(r"c:\a\b").as_deref(),
-            Some(r"C:\a\b")
-        );
-        assert_eq!(normalize_windows_root_prefix(r"C:\a\b"), None);
-        assert_eq!(
-            normalize_windows_root_prefix(r"\\?\c:\a\b").as_deref(),
-            Some(r"\\?\C:\a\b")
-        );
-        assert_eq!(
-            normalize_windows_root_prefix(r"\\.\d:\x").as_deref(),
-            Some(r"\\.\D:\x")
-        );
-        assert_eq!(
-            normalize_windows_root_prefix(r"\\SERVER\Share\MySub\a.scss").as_deref(),
-            Some(r"\\server\share\MySub\a.scss")
-        );
-        assert_eq!(
-            normalize_windows_root_prefix(r"\\?\UNC\SERVER\Share\MySub\a.scss").as_deref(),
-            Some(r"\\?\UNC\server\share\MySub\a.scss")
-        );
-        assert_eq!(
-            normalize_windows_root_prefix(r"\\server\share\MySub\a.scss"),
+            uppercase_windows_drive(r"\\?\UNC\SERVER\Share\MySub\a.scss"),
             None
         );
-        assert_eq!(normalize_windows_root_prefix("/a/b"), None);
+        assert_eq!(uppercase_windows_drive("/a/b"), None);
     }
 
     #[test]
@@ -975,7 +982,18 @@ mod tests {
         ));
         assert!(os_str_eq_ignore_case(OsStr::new("ÄRGER"), OsStr::new("ärger")));
         assert!(os_str_eq_ignore_case(OsStr::new("ς"), OsStr::new("σ")));
-        assert!(os_str_eq_ignore_case(OsStr::new("ſ"), OsStr::new("s")));
+        assert!(!os_str_eq_ignore_case(
+            OsStr::new("_ß.scss"),
+            OsStr::new("_SS.scss")
+        ));
+        assert!(!os_str_eq_ignore_case(
+            OsStr::new("_ß.scss"),
+            OsStr::new("_ss.scss")
+        ));
+        assert!(!os_str_eq_ignore_case(
+            OsStr::new("_ſ.scss"),
+            OsStr::new("_s.scss")
+        ));
         assert!(!os_str_eq_ignore_case(
             OsStr::new("RUNNER~1"),
             OsStr::new("runneradmin")

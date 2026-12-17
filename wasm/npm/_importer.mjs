@@ -153,34 +153,42 @@ function resolveInBase(base, path, allowImportOnly) {
 const IS_WINDOWS = process.platform === "win32";
 const COULD_BE_CASE_INSENSITIVE = IS_WINDOWS || process.platform === "darwin";
 
-function normalizeWindowsRootPrefix(s) {
-  if (s.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\") {
-    return lowercaseUncPrefix(s, 8);
-  }
-  const idx = s.startsWith("\\\\?\\") || s.startsWith("\\\\.\\") ? 4 : 0;
-  if (idx + 1 < s.length && s[idx + 1] === ":") {
-    const ch = s[idx];
-    if (ch >= "a" && ch <= "z") {
-      return s.slice(0, idx) + ch.toUpperCase() + s.slice(idx + 1);
-    }
-    return s;
-  }
-  if (idx === 0 && (s.startsWith("\\\\") || s.startsWith("//"))) {
-    return lowercaseUncPrefix(s, 2);
+function uppercaseWindowsDrive(s) {
+  if (s.length >= 2 && s[1] === ":" && s[0] >= "a" && s[0] <= "z") {
+    return s[0].toUpperCase() + s.slice(1);
   }
   return s;
 }
 
-function lowercaseUncPrefix(s, start) {
-  const rest = s.slice(start);
-  const sep1 = rest.search(/[\\/]/);
-  if (sep1 < 0) return s;
-  const afterServer = rest.slice(sep1 + 1);
-  if (!afterServer) return s;
-  const sep2 = afterServer.search(/[\\/]/);
-  const shareLen = sep2 < 0 ? afterServer.length : sep2;
-  const uncEnd = start + sep1 + 1 + shareLen;
-  return s.slice(0, start) + s.slice(start, uncEnd).toLowerCase() + s.slice(uncEnd);
+function singleCodePointUpper(cp) {
+  const up = String.fromCodePoint(cp).toUpperCase();
+  const first = up.codePointAt(0);
+  return up.length === (first > 0xffff ? 2 : 1) ? first : -1;
+}
+
+function windowsNamesEqualIgnoreCase(a, b) {
+  if (a === b) return true;
+  let ia = 0;
+  let ib = 0;
+  while (ia < a.length && ib < b.length) {
+    const ca = a.codePointAt(ia);
+    const cb = b.codePointAt(ib);
+    ia += ca > 0xffff ? 2 : 1;
+    ib += cb > 0xffff ? 2 : 1;
+    if (ca === cb) continue;
+    if (ca < 0x80 && cb < 0x80) {
+      const ua = ca >= 97 && ca <= 122 ? ca - 32 : ca;
+      const ub = cb >= 97 && cb <= 122 ? cb - 32 : cb;
+      if (ua !== ub) return false;
+    } else if (ca >= 0x80 && cb >= 0x80) {
+      const ua = singleCodePointUpper(ca);
+      const ub = singleCodePointUpper(cb);
+      if (ua < 0 || ua !== ub) return false;
+    } else {
+      return false;
+    }
+  }
+  return ia === a.length && ib === b.length;
 }
 
 function findUniqueSymlinkMatch(dir, target) {
@@ -190,12 +198,12 @@ function findUniqueSymlinkMatch(dir, target) {
   } catch {
     return null;
   }
+  if (entries.includes(target)) return target;
   if (!IS_WINDOWS) {
     const targetStat = lstatSync(nodePath.join(dir, target), { throwIfNoEntry: false, bigint: true });
     if (!targetStat) return null;
     let matched = null;
     for (const name of entries) {
-      if (name === target) return name;
       const st = lstatSync(nodePath.join(dir, name), { throwIfNoEntry: false, bigint: true });
       if (st && st.dev === targetStat.dev && st.ino === targetStat.ino) {
         if (matched !== null) return null;
@@ -205,11 +213,8 @@ function findUniqueSymlinkMatch(dir, target) {
     return matched;
   }
   let matched = null;
-  const tUpper = target.toUpperCase();
-  const tLower = target.toLowerCase();
   for (const name of entries) {
-    if (name === target) return name;
-    if (name.toUpperCase() === tUpper || name.toLowerCase() === tLower) {
+    if (windowsNamesEqualIgnoreCase(name, target)) {
       if (matched !== null) return null;
       matched = name;
     }
@@ -292,6 +297,17 @@ function realCasePath(inputPath, cache) {
 }
 
 /**
+ * Resolve `path` to an absolute, lexically normalized filesystem path with real
+ * on-disk casing on Windows and macOS, keeping symlinks unresolved.
+ */
+export function canonicalFsPath(path, cache = null) {
+  let resolved = nodePath.resolve(path);
+  if (IS_WINDOWS) resolved = uppercaseWindowsDrive(resolved);
+  if (COULD_BE_CASE_INSENSITIVE) resolved = realCasePath(resolved, cache);
+  return resolved;
+}
+
+/**
  * The canonical URL for a resolved path: absolute, lexically normalized, and
  * (on Windows and macOS) resolved to its real on-disk casing without following
  * symlinks, matching `canonicalize_path` in `../../core/src/importer.rs`.
@@ -300,10 +316,7 @@ function realCasePath(inputPath, cache) {
  * while symlinks stay unresolved so a source map names the link path.
  */
 function canonicalHrefFor(path, cache = null) {
-  let resolved = nodePath.resolve(path);
-  if (IS_WINDOWS) resolved = normalizeWindowsRootPrefix(resolved);
-  if (COULD_BE_CASE_INSENSITIVE) resolved = realCasePath(resolved, cache);
-  return pathToFileURL(resolved).href;
+  return pathToFileURL(canonicalFsPath(path, cache)).href;
 }
 
 /** Read a resolved file as an importer result (`null` if it vanished). */

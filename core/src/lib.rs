@@ -260,23 +260,10 @@ pub type WarnHandler = std::rc::Rc<dyn Fn(&WarnEvent<'_>)>;
 /// evaluator's rule and needs the same one applied here — see
 /// [`Options::url`] for why a `file://` URL arrives at all.
 fn entry_frame_name(url: &str, cwd: Option<&str>) -> String {
-    let raw_from_os;
-    let canon_from_os;
-    let (raw_cwd, canon_cwd) = match cwd {
-        Some(c) => (Some(c), None),
-        None => match std::env::current_dir() {
-            Ok(p) => {
-                // Lossily, as the evaluator's own lookup does. `to_str` would
-                // hand back `None` for a directory with one non-UTF-8 component
-                // and leave a PARSE error absolute while an evaluation error in
-                // the same file came out relative.
-                let canon = importer::canonicalize_fs_path(&p);
-                raw_from_os = p.to_string_lossy().into_owned();
-                canon_from_os = canon.to_string_lossy().into_owned();
-                (Some(raw_from_os.as_str()), Some(canon_from_os.as_str()))
-            }
-            Err(_) => (None, None),
-        },
+    let resolved = importer::resolve_cwd_pair(cwd);
+    let (raw_cwd, canon_cwd) = match resolved.as_ref() {
+        Some((raw, canon)) => (Some(raw.as_str()), canon.as_deref()),
+        None => (None, None),
     };
     pathstyle::pretty_name_with_cwd_fallback(url, raw_cwd, canon_cwd).unwrap_or_else(|| url.to_string())
 }
