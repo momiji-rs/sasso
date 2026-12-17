@@ -1792,9 +1792,9 @@ impl sasso::Importer for RecordingImporter {
 /// directories.
 fn dirs_key(p: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    // `path_key` too, not just `normalize_path`. The importer lowercases a
-    // canonical path on Windows and the command line says whatever the user
-    // typed, so without the fold the same directory enters the snapshot
+    // `path_key` too, not just `normalize_path`. A user on Windows may pass a
+    // differently-cased CLI path than the on-disk casing that `FsImporter`
+    // resolves, so without the fold the same directory could enter the snapshot
     // under two keys — and the one that is not in the `minus` set watches
     // the mtime our own output moves, which is the self-recompile loop this
     // whole mechanism exists to avoid. #146 was the same mistake one layer
@@ -3483,12 +3483,14 @@ fn adjust_sources(
 /// A path reduced to the key the two directory-relationship tests compare —
 /// "is this file inside the destination" and "is its destination itself".
 ///
-/// On Windows the filesystem is case-insensitive and dart canonicalizes each
-/// part to lowercase (see `importer::absolute_normalized`), so `Src:src/css`
-/// names one directory two ways and the tests have to see that. Everywhere
-/// else the path is compared as written, again like dart — which case-folds
-/// for no other style, not even on a case-insensitive macOS volume. The key
-/// is lexical either way: no `realpath`, so a symlink is not resolved.
+/// On Windows the filesystem is case-insensitive and `Src:src/css` names one
+/// directory two ways, so the CLI directory-relationship and watch-directory
+/// dedup tests fold case to recognize them as the same path even when user
+/// CLI spelling differs from on-disk casing (`FsImporter` resolves real
+/// on-disk casing instead of lowercasing, #332). Everywhere else the path is
+/// compared as written, again like dart — which case-folds for no other
+/// style, not even on a case-insensitive macOS volume. The key is lexical
+/// either way: no `realpath`, so a symlink is not resolved.
 fn path_key_in(style: pathstyle::Style, p: &Path) -> PathBuf {
     match style {
         pathstyle::Style::Windows => PathBuf::from(p.to_string_lossy().to_lowercase()),

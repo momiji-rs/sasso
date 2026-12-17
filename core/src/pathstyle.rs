@@ -139,12 +139,11 @@ impl Style {
     /// Whether two segments (or two roots) name the same thing.
     ///
     /// The Windows fold is ASCII-only, matching dart's `Style.windows`
-    /// comparison. That is deliberately narrower than the full-Unicode
-    /// `to_lowercase()` that `importer::absolute_normalized` applies to a
-    /// canonical key, so a path with a non-ASCII uppercase letter does not
-    /// relativise and is displayed absolute — which is what dart does with it
-    /// too, out of the same mismatch between its `canonicalizePart` and its
-    /// comparison.
+    /// comparison. Historically `FsImporter` also lowercased Windows canonical
+    /// keys with Unicode `to_lowercase()` (mirroring dart's older `p.canonicalize`),
+    /// so a path with a non-ASCII uppercase letter did not relativise and was
+    /// displayed absolute. `FsImporter` now preserves real on-disk casing (#332),
+    /// while `Style.Windows` keeps dart's ASCII-only segment comparison.
     fn same(self, a: &str, b: &str) -> bool {
         if self == Style::Posix {
             return a == b;
@@ -454,11 +453,11 @@ mod tests {
         relative_parts(style, base, target).map(|p| p.join(style.sep()))
     }
 
-    /// #146, verbatim from the first Windows CI run: `FsImporter`'s canonical
-    /// key is lowercased (dart's `p.canonicalize` for `Style.windows`) while
-    /// `current_dir()` keeps the filesystem's spelling. Compared literally, the
-    /// two match only as far as the drive letter and every loaded file is shown
-    /// as an absolute temp path.
+    /// #146, from the historical Windows CI failure where a canonical key was
+    /// lowercased (under dart's older `p.canonicalize` for `Style.windows`)
+    /// while `current_dir()` kept the filesystem's spelling. `FsImporter` now
+    /// preserves real on-disk casing (#332), and `Style::Windows` must still
+    /// relativise case-insensitively regardless of caller casing.
     #[test]
     fn windows_relativises_a_lowercased_key_against_a_mixed_case_cwd() {
         assert_eq!(
@@ -627,10 +626,9 @@ mod tests {
         );
     }
 
-    /// The Windows fold is ASCII-only, as dart's is — and the canonical key it
-    /// is compared against was lowercased with full Unicode rules, so a
-    /// non-ASCII uppercase letter anywhere in the path defeats relativisation
-    /// on both implementations alike.
+    /// The Windows fold is ASCII-only, as dart's `Style.windows` is: when one
+    /// side is lowercased with Unicode rules and the other keeps an uppercase
+    /// non-ASCII letter, the segment does not match.
     #[test]
     fn the_windows_fold_is_ascii_only() {
         assert_eq!(
@@ -640,9 +638,9 @@ mod tests {
         );
     }
 
-    /// #146, as the first Windows CI run reported it: the canonical key is
-    /// lowercased and the working directory is not, and the display used to
-    /// fall all the way through to the absolute temp path.
+    /// #146: relativise a lowercased path against a mixed-case Windows
+    /// working directory (keeping the historical regression case covered even
+    /// after `FsImporter` stopped lowercasing Windows canonical keys in #332).
     #[test]
     fn a_loaded_file_under_a_mixed_case_windows_cwd_is_relative() {
         assert_eq!(
