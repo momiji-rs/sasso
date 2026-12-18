@@ -3484,11 +3484,19 @@ fn adjust_sources(
     map_path: &Path,
     mode: SourceMapUrls,
 ) -> Vec<String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = sasso::__private::canonicalize_fs_path(&std::env::current_dir().unwrap_or_default());
     let map_dir = match mode {
-        SourceMapUrls::Relative => Some(normalize_path(
-            &cwd.join(map_path.parent().unwrap_or(Path::new(""))),
-        )),
+        SourceMapUrls::Relative => {
+            let dir = normalize_path(&cwd.join(map_path.parent().unwrap_or(Path::new(""))));
+            // On Windows, `map_path` itself may be an absolute path typed with
+            // an 8.3 short segment (e.g. `RUNNER~1`); resolving its directory
+            // matches `FsImporter`'s canonical keys while `relative_path` still
+            // compares casing insensitively. Keep macOS `map_dir` lexical so
+            // `MySub/main.scss` -> `mysub/out.css` emits `../MySub/main.scss`.
+            #[cfg(windows)]
+            let dir = sasso::__private::canonicalize_fs_path(&dir);
+            Some(dir)
+        }
         SourceMapUrls::Absolute => None,
     };
     sources
