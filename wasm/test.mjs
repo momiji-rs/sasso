@@ -7380,4 +7380,122 @@ for (const how of ["fails-to-start", "dies"]) {
   console.log("ok: real-case canonicalization — FileImporter and loadPaths share real on-disk casing");
 }
 
+// === Case-insensitive --watch recovery, output exclusions, and case-only rename (#332) ===
+if (process.platform === "darwin" || process.platform === "win32") {
+  const probeDir = mkdtempSync(join(tmpdir(), "sasso-watchcase-probe-"));
+  mkdirSync(join(probeDir, "CaseCheck"));
+  const caseInsensitive = existsSync(join(probeDir, "casecheck"));
+  rmSync(probeDir, { recursive: true, force: true });
+
+  if (caseInsensitive) {
+    const until = async (pred, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return true;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return false;
+    };
+
+    // 1) Pre-existing `Out.css` deleted, then failing build creates `out.css`:
+    // error-CSS writes must not self-retrigger under `--poll --watch`.
+    {
+      const wdir = mkdtempSync(join(tmpdir(), "sasso-watchcase-out-"));
+      writeFileSync(join(wdir, "main.scss"), ".a { color: red; }\n");
+      writeFileSync(join(wdir, "Out.css"), "stale\n");
+      const outFile = join(wdir, "out.css");
+      const css = () => {
+        try {
+          return readFileSync(outFile, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      let stderr = "";
+      let stdout = "";
+      const proc = spawn(process.execPath, [cliPath, "--no-source-map", "--poll", "--watch", join(wdir, "main.scss"), outFile], {
+        env: { ...process.env, SASSO_DEBUG_WATCH: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      proc.stdout.on("data", (b) => (stdout += b));
+      proc.stderr.on("data", (b) => (stderr += b));
+      const compiles = () => stderr.split("\n").filter((l) => l.startsWith("sasso: compiling ")).length;
+      try {
+        assert.ok(await until(() => stdout.includes("Sass is watching") && css().includes("red"), 20000), "watchcase-out: initial");
+        await new Promise((r) => setTimeout(r, 300));
+        rmSync(join(wdir, "Out.css"));
+        writeFileSync(join(wdir, "main.scss"), '@use "missing";\n');
+        assert.ok(await until(() => /Error/i.test(css()), 20000), "watchcase-out: error CSS created at out.css");
+        await new Promise((r) => setTimeout(r, 350));
+        const settledCompiles = compiles();
+        await new Promise((r) => setTimeout(r, 600));
+        assert.equal(compiles(), settledCompiles, "watchcase-out: no self-recompile loop after casing change");
+      } finally {
+        proc.kill();
+        try { rmSync(wdir, { recursive: true, force: true }); } catch {}
+      }
+    }
+
+    // 2) `-I <dir>/generated` missing at startup, then created with different casing `Generated/_dep.scss`.
+    {
+      const wdir = mkdtempSync(join(tmpdir(), "sasso-watchcase-dir-"));
+      writeFileSync(join(wdir, "main.scss"), '@use "dep" as d;\n.a { color: d.$c; }\n');
+      const outFile = join(wdir, "out.css");
+      const css = () => {
+        try {
+          return readFileSync(outFile, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      const proc = spawn(process.execPath, [cliPath, "--no-source-map", "-I", join(wdir, "generated"), "--poll", "--watch", join(wdir, "main.scss"), outFile], {
+        stdio: "ignore",
+      });
+      try {
+        assert.ok(await until(() => /Error/i.test(css()), 20000), "watchcase-dir: initial failure");
+        await new Promise((r) => setTimeout(r, 400));
+        mkdirSync(join(wdir, "Generated"));
+        writeFileSync(join(wdir, "Generated", "_dep.scss"), "$c: green;\n");
+        assert.ok(await until(() => css().includes("green"), 20000), "watchcase-dir: recovers when Generated/_dep.scss appears");
+      } finally {
+        proc.kill();
+        try { rmSync(wdir, { recursive: true, force: true }); } catch {}
+      }
+    }
+
+    // 3) Under `--no-poll --watch`, case-only rename `_Part.scss` -> `_PART.scss` + edit still rebuilds.
+    {
+      const wdir = mkdtempSync(join(tmpdir(), "sasso-watchcase-rename-"));
+      writeFileSync(join(wdir, "main.scss"), '@use "part" as p;\n.a { color: p.$c; }\n');
+      writeFileSync(join(wdir, "_Part.scss"), "$c: red;\n");
+      const outFile = join(wdir, "out.css");
+      const css = () => {
+        try {
+          return readFileSync(outFile, "utf8");
+        } catch {
+          return "";
+        }
+      };
+      let stdout = "";
+      const proc = spawn(process.execPath, [cliPath, "--no-source-map", "--no-poll", "--watch", join(wdir, "main.scss"), outFile], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      proc.stdout.on("data", (b) => (stdout += b));
+      try {
+        assert.ok(await until(() => stdout.includes("Sass is watching") && css().includes("red"), 20000), "watchcase-rename: initial");
+        await new Promise((r) => setTimeout(r, 400));
+        renameSync(join(wdir, "_Part.scss"), join(wdir, "_PART.scss"));
+        await new Promise((r) => setTimeout(r, 250));
+        writeFileSync(join(wdir, "_PART.scss"), "$c: purple;\n");
+        assert.ok(await until(() => css().includes("purple"), 20000), "watchcase-rename: edit after case-only rename rebuilds");
+      } finally {
+        proc.kill();
+        try { rmSync(wdir, { recursive: true, force: true }); } catch {}
+      }
+    }
+
+    console.log("ok: cli --watch (case-insensitive) — output exclusion refresh, created load path casing, and case-only rename");
+  }
+}
+
 console.log("all wasm modern-API + importer + CLI + custom-function tests passed");
