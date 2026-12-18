@@ -1536,6 +1536,26 @@ function runWatch(jobs, common, opts) {
   // retain their authored casing.
   const watchKey = (p) => canonicalFsPath(p);
   const COULD_BE_CASE_INSENSITIVE = process.platform === "win32" || process.platform === "darwin";
+  const foldName = (name) => (/[^\x00-\x7f]/.test(name) ? name.normalize("NFD").toLowerCase() : name.toLowerCase());
+  const namesCouldAlias = (a, b) => {
+    if (a === b) return true;
+    const aNonAscii = /[^\x00-\x7f]/.test(a);
+    const bNonAscii = /[^\x00-\x7f]/.test(b);
+    if (!aNonAscii && !bNonAscii) return a.toLowerCase() === b.toLowerCase();
+    return a.normalize("NFD").toLowerCase() === b.normalize("NFD").toLowerCase() || (aNonAscii && bNonAscii);
+  };
+  const makePathResolver = () => {
+    const ancestorCache = new Map();
+    const fullCache = new Map();
+    return (p) => {
+      let hit = fullCache.get(p);
+      if (hit === undefined) {
+        hit = canonicalFsPath(p, ancestorCache);
+        fullCache.set(p, hit);
+      }
+      return hit;
+    };
+  };
   // `--poll` is the native watcher OFF, `--no-poll` is the sweep off, and
   // by default both run: see the flag's own comment, and `_poller.mjs` for
   // why one of them cannot be trusted alone.
@@ -1561,7 +1581,7 @@ function runWatch(jobs, common, opts) {
   // the filter cannot help — there is no watcher on that directory at all.
   // dart watches load paths too (measured: it sees this, we did not).
   const rawLoadPaths = common.loadPaths || [];
-  const currentLoadPathDirs = (cache = null) => rawLoadPaths.map((d) => canonicalFsPath(d, cache));
+  const currentLoadPathDirs = (resolve = watchKey) => rawLoadPaths.map((d) => resolve(d));
 
   const units = jobs.map(({ input, output }, index) => ({
     index,
@@ -1635,19 +1655,19 @@ function runWatch(jobs, common, opts) {
   // other's sources would otherwise wake each other up forever.
   const allOurs = new Set();
   const oursLowerBasenames = new Set();
-  const recordOurs = (u, cache = null) => {
-    const outKey = canonicalFsPath(u.output, cache);
-    const mapKey = canonicalFsPath(`${u.output}.map`, cache);
+  const recordOurs = (u, resolve = watchKey) => {
+    const outKey = resolve(u.output);
+    const mapKey = resolve(`${u.output}.map`);
     for (const k of [outKey, `${outKey}.map`, mapKey]) {
       u.ours.add(k);
       allOurs.add(k);
-      oursLowerBasenames.add(basename(k).toLowerCase());
+      oursLowerBasenames.add(foldName(basename(k)));
     }
-    oursLowerBasenames.add(basename(u.output).toLowerCase());
-    oursLowerBasenames.add(`${basename(u.output)}.map`.toLowerCase());
+    oursLowerBasenames.add(foldName(basename(u.output)));
+    oursLowerBasenames.add(foldName(`${basename(u.output)}.map`));
   };
-  const refreshAllOurs = (cache = null) => {
-    for (const u of units) recordOurs(u, cache);
+  const refreshAllOurs = (resolve = watchKey) => {
+    for (const u of units) recordOurs(u, resolve);
   };
   refreshAllOurs();
   const oursFor = (u) => ({ has: (p) => u.ours.has(p) || (allOurs.has(p) && !u.known.has(p)) });
@@ -1658,11 +1678,11 @@ function runWatch(jobs, common, opts) {
     }
     if (everyDir.delete(oldKey)) everyDir.add(newKey);
   };
-  const hasWatchedDir = (u, dir, cache = null) => {
+  const hasWatchedDir = (u, dir, resolve = watchKey) => {
     if (u.dirs.has(dir)) return true;
     if (!COULD_BE_CASE_INSENSITIVE) return false;
     for (const stored of [...u.dirs]) {
-      const resolved = canonicalFsPath(stored, cache);
+      const resolved = resolve(stored);
       if (resolved === dir) {
         reconcileDirKey(stored, resolved);
         return true;
@@ -1670,35 +1690,41 @@ function runWatch(jobs, common, opts) {
     }
     return false;
   };
-  const reconcileKnown = (u, path, pathDir, cache = null) => {
+  const replaceKnown = (u, stored, resolved) => {
+    if (stored === resolved) return;
+    u.known.delete(stored);
+    u.known.add(resolved);
+    if (everyKnown.delete(stored)) everyKnown.add(resolved);
+    if (stamps.has(stored) && !stamps.has(resolved)) {
+      stamps.set(resolved, stamps.get(stored));
+      stamps.delete(stored);
+    }
+  };
+  const reconcileKnown = (u, path, pathDir, resolve = watchKey) => {
     if (!path || !COULD_BE_CASE_INSENSITIVE || u.known.has(path)) return;
+    const pathBase = basename(path);
     for (const stored of [...u.known]) {
-      if (canonicalFsPath(dirname(stored), cache) !== pathDir) continue;
-      const resolved = canonicalFsPath(stored, cache);
+      if (!namesCouldAlias(basename(stored), pathBase)) continue;
+      if (resolve(dirname(stored)) !== pathDir) continue;
+      const resolved = resolve(stored);
       if (resolved === path) {
-        u.known.delete(stored);
-        u.known.add(resolved);
-        if (everyKnown.delete(stored)) everyKnown.add(resolved);
-        if (stamps.has(stored) && !stamps.has(resolved)) {
-          stamps.set(resolved, stamps.get(stored));
-          stamps.delete(stored);
-        }
+        replaceKnown(u, stored, resolved);
         return;
       }
     }
   };
   const setKnown = (u, loadedUrls) => {
-    const cache = new Map();
-    const files = new Set([canonicalFsPath(u.input, cache)]);
+    const resolve = makePathResolver();
+    const files = new Set([resolve(u.input)]);
     for (const url of loadedUrls) {
       try {
-        files.add(canonicalFsPath(fileURLToPath(url), cache));
+        files.add(resolve(fileURLToPath(url)));
       } catch {
         // non-file URL (a virtual importer) — nothing to watch
       }
     }
     u.known = files;
-    u.dirs = new Set([...[...files].map((f) => canonicalFsPath(dirname(f), cache)), ...currentLoadPathDirs(cache)]);
+    u.dirs = new Set([...[...files].map((f) => resolve(dirname(f))), ...currentLoadPathDirs(resolve)]);
   };
   // The union of every job's files and directories, rebuilt once per round
   // rather than once per question: the sweep asks both every tick.
@@ -1784,9 +1810,8 @@ function runWatch(jobs, common, opts) {
     return /[^\x00-\x7f]/.test(ext) || /^(scss|sass|css)$/i.test(ext);
   };
   let neighbours = new Map();
-  const surveyNeighbours = (dirs) => {
+  const surveyNeighbours = (dirs, resolve = makePathResolver()) => {
     const seen = new Map();
-    const sweepCache = new Map();
     const renamedDirs = [];
     for (const d of dirs) {
       let entries;
@@ -1795,7 +1820,7 @@ function runWatch(jobs, common, opts) {
       } catch {
         continue; // vanished; the next event will notice
       }
-      const dirKey = canonicalFsPath(d, sweepCache);
+      const dirKey = resolve(d);
       if (dirKey !== d) renamedDirs.push([d, dirKey]);
       for (const entry of entries) {
         // The filesystem importer tries stylesheet suffixes, including for
@@ -1803,8 +1828,8 @@ function runWatch(jobs, common, opts) {
         // arbitrary. An explicit input already has its own file stamp.
         if (entry.isFile() && !isStylesheetName(entry.name)) continue;
         const full = join(dirKey, entry.name);
-        if (!allOurs.has(full) && COULD_BE_CASE_INSENSITIVE && oursLowerBasenames.has(entry.name.toLowerCase())) {
-          refreshAllOurs(sweepCache);
+        if (!allOurs.has(full) && COULD_BE_CASE_INSENSITIVE && oursLowerBasenames.has(foldName(entry.name))) {
+          refreshAllOurs(resolve);
         }
         if (allOurs.has(full)) continue;
         let st;
@@ -1841,9 +1866,9 @@ function runWatch(jobs, common, opts) {
     for (const f of neighbours.keys()) if (!now.has(f)) moved.push([f, true]);
     return moved;
   };
-  const readersOf = (path, arrivedOrLeft, cache = null) => {
-    const dir = canonicalFsPath(dirname(path), cache);
-    return units.filter((u) => u.known.has(path) || ((arrivedOrLeft || u.failing) && hasWatchedDir(u, dir, cache)));
+  const readersOf = (path, arrivedOrLeft, resolve = watchKey) => {
+    const dir = resolve(dirname(path));
+    return units.filter((u) => u.known.has(path) || ((arrivedOrLeft || u.failing) && hasWatchedDir(u, dir, resolve)));
   };
   /**
    * Re-baseline the sweep.
@@ -1898,7 +1923,7 @@ function runWatch(jobs, common, opts) {
   };
   /** What the sweep would have seen just before a compile started. */
   const snapshotBefore = (remaining) => {
-    const snapCache = new Map();
+    const resolve = makePathResolver();
     // Read before anything else here: a file whose mtime is at or past it
     // moved after this compile began, so what the compile read cannot be
     // assumed to be what is on disk now.
@@ -1918,7 +1943,7 @@ function runWatch(jobs, common, opts) {
         // --no-poll stale entries would retrigger every nameless event.
         if (!polling) continue;
         for (const d of [...u.dirs]) {
-          const resolved = COULD_BE_CASE_INSENSITIVE ? canonicalFsPath(d, snapCache) : d;
+          const resolved = COULD_BE_CASE_INSENSITIVE ? resolve(d) : d;
           reconcileDirKey(d, resolved);
           keepDirs.add(resolved);
           if (u.failing) failingDirs.add(resolved);
@@ -1930,12 +1955,13 @@ function runWatch(jobs, common, opts) {
     for (const f of everyKnown) files.set(f, keepFiles.has(f) ? stamps.get(f) : mtime(f));
     const survey = surveyNeighbours(
       keepDirs.size
-        ? [...dirs].filter((d) => !keepDirs.has(COULD_BE_CASE_INSENSITIVE ? canonicalFsPath(d, snapCache) : d))
+        ? [...dirs].filter((d) => !keepDirs.has(COULD_BE_CASE_INSENSITIVE ? resolve(d) : d))
         : dirs,
+      resolve,
     );
     if (keepDirs.size) {
       for (const [f, stamp] of neighbours) {
-        const dir = COULD_BE_CASE_INSENSITIVE ? canonicalFsPath(dirname(f), snapCache) : dirname(f);
+        const dir = COULD_BE_CASE_INSENSITIVE ? resolve(dirname(f)) : dirname(f);
         if (!keepDirs.has(dir)) continue;
         // Match readersOf(f, false). A failed compile has no loaded URLs,
         // so even a file known only to A can be the fix B is waiting for.
@@ -2002,9 +2028,9 @@ function runWatch(jobs, common, opts) {
 
   /** One event from one watched directory. */
   const onDirEvent = (d, fn) => {
-    const eventCache = new Map();
-    const dir = canonicalFsPath(d, eventCache);
-    const following = units.filter((u) => hasWatchedDir(u, dir, eventCache));
+    const resolve = makePathResolver();
+    const dir = resolve(d);
+    const following = units.filter((u) => hasWatchedDir(u, dir, resolve));
     // The first nameless event cannot be judged — there is no snapshot
     // to compare against, because taking one before ever seeing such an
     // event is what made every compile pay for a directory survey.
@@ -2017,19 +2043,19 @@ function runWatch(jobs, common, opts) {
       schedule();
       return;
     }
-    const path = fn ? canonicalFsPath(join(d, fn), eventCache) : null;
-    if (path && COULD_BE_CASE_INSENSITIVE && !allOurs.has(path) && oursLowerBasenames.has(basename(path).toLowerCase())) {
-      refreshAllOurs(eventCache);
+    const path = fn ? resolve(join(d, fn)) : null;
+    if (path && COULD_BE_CASE_INSENSITIVE && !allOurs.has(path) && oursLowerBasenames.has(foldName(basename(path)))) {
+      refreshAllOurs(resolve);
     }
     if (path && COULD_BE_CASE_INSENSITIVE) {
       const pathDir = dirname(path);
       for (const u of following) {
-        if (!u.ours.has(path)) reconcileKnown(u, path, pathDir, eventCache);
+        if (!u.ours.has(path)) reconcileKnown(u, path, pathDir, resolve);
       }
     }
     // One survey per event, however many failing jobs ask for it.
     let elsewhere;
-    const anythingElseChanged = () => (elsewhere ??= neighbourChanges().length > 0);
+    const anythingElseChanged = () => (elsewhere ??= neighbourChanges(surveyNeighbours(everyDir, resolve)).length > 0);
     const hit = following.filter((u) =>
       triggersRecompile({
         path,
@@ -2300,14 +2326,60 @@ function runWatch(jobs, common, opts) {
   let created = [];
   let settles = 0;
   const wakeReaders = (provisional) => {
-    const reads = (v, w) => {
-      if (collides && v.settledAt > w.settledAt) return false;
-      const outKey = watchKey(w.output);
-      reconcileKnown(v, outKey, dirname(outKey));
-      return v.known.has(outKey);
-    };
-    const beside = (v, w) => v.failing && created.includes(w) && hasWatchedDir(v, watchKey(dirname(watchKey(w.output))));
-    const woken = units.filter((v) => wrote.some((w) => w !== v && (reads(v, w) || beside(v, w))));
+    if (wrote.length === 0) return;
+    const resolve = makePathResolver();
+    const createdSet = new Set(created);
+    const writerInfos = [];
+    const writersByKey = new Map();
+    const writerFoldedBases = new Set();
+    let anyNonAsciiWriter = false;
+    for (const w of wrote) {
+      const outKey = resolve(w.output);
+      const outBase = basename(outKey);
+      const outDir = resolve(dirname(outKey));
+      const info = { w, outKey, outDir, wasCreated: createdSet.has(w) };
+      writerInfos.push(info);
+      let list = writersByKey.get(outKey);
+      if (!list) {
+        list = [];
+        writersByKey.set(outKey, list);
+      }
+      list.push(info);
+      writerFoldedBases.add(foldName(outBase));
+      if (/[^\x00-\x7f]/.test(outBase)) anyNonAsciiWriter = true;
+    }
+    const woken = [];
+    for (const v of units) {
+      let wake = false;
+      for (const info of writerInfos) {
+        if (info.w === v) continue;
+        if (v.known.has(info.outKey) && !(collides && v.settledAt > info.w.settledAt)) {
+          wake = true;
+          break;
+        }
+        if (v.failing && info.wasCreated && hasWatchedDir(v, info.outDir, resolve)) {
+          wake = true;
+          break;
+        }
+      }
+      if (!wake && COULD_BE_CASE_INSENSITIVE) {
+        for (const stored of [...v.known]) {
+          const base = basename(stored);
+          if (!writerFoldedBases.has(foldName(base)) && !(anyNonAsciiWriter && /[^\x00-\x7f]/.test(base))) {
+            continue;
+          }
+          const resolved = resolve(stored);
+          const matched = writersByKey.get(resolved);
+          if (!matched) continue;
+          replaceKnown(v, stored, resolved);
+          if (matched.some((info) => info.w !== v && !(collides && v.settledAt > info.w.settledAt))) {
+            wake = true;
+            break;
+          }
+        }
+      }
+      if (wake) woken.push(v);
+    }
     if (!reach(woken)) return;
     // A provisional round is always followed by its catch-up, which
     // compiles everything pending. After an authoritative one, ask for a
@@ -2369,9 +2441,10 @@ function runWatch(jobs, common, opts) {
         changes.push([f, stamp]);
         for (const u of units) if (u.known.has(f)) hit.add(u);
       }
-      const now = surveyNeighbours(everyDir);
+      const resolve = makePathResolver();
+      const now = surveyNeighbours(everyDir, resolve);
       for (const [f, arrivedOrLeft] of neighbourChanges(now)) {
-        for (const u of readersOf(f, arrivedOrLeft)) hit.add(u);
+        for (const u of readersOf(f, arrivedOrLeft, resolve)) hit.add(u);
       }
       for (const [f, stamp] of changes) stamps.set(f, stamp);
       neighbours = now;
