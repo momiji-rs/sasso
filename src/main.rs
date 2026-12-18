@@ -3484,11 +3484,11 @@ fn adjust_sources(
     map_path: &Path,
     mode: SourceMapUrls,
 ) -> Vec<String> {
-    let cwd = sasso::__private::canonicalize_fs_path(&std::env::current_dir().unwrap_or_default());
+    let cwd = std::env::current_dir().unwrap_or_default();
     let map_dir = match mode {
-        SourceMapUrls::Relative => Some(sasso::__private::canonicalize_fs_path(&normalize_path(
+        SourceMapUrls::Relative => Some(normalize_path(
             &cwd.join(map_path.parent().unwrap_or(Path::new(""))),
-        ))),
+        )),
         SourceMapUrls::Absolute => None,
     };
     sources
@@ -3501,7 +3501,12 @@ fn adjust_sources(
             }
             // Treat each as a filesystem path relative to cwd.
             let raw: &str = if src == "stdin" { input_url } else { src.as_str() };
-            let abs = sasso::__private::canonicalize_fs_path(&normalize_path(&cwd.join(raw)));
+            let joined = normalize_path(&cwd.join(raw));
+            let abs = if is_entry {
+                sasso::__private::canonicalize_fs_path(&joined)
+            } else {
+                joined
+            };
             match map_dir.as_deref() {
                 None => file_url(&abs),
                 Some(dir) => match relative_path(dir, &abs) {

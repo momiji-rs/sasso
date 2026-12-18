@@ -7494,6 +7494,43 @@ if (process.platform === "darwin" || process.platform === "win32") {
       }
     }
 
+    // 4) Mixed ASCII/non-ASCII APFS-equivalent rename `_ſtyle.scss` -> `_style.scss` + edit still rebuilds.
+    {
+      const probe = mkdtempSync(join(tmpdir(), "sasso-longs-probe-"));
+      writeFileSync(join(probe, "_ſtyle.scss"), "x");
+      const longSFolds = existsSync(join(probe, "_style.scss"));
+      rmSync(probe, { recursive: true, force: true });
+      if (longSFolds) {
+        const wdir = mkdtempSync(join(tmpdir(), "sasso-watchcase-longs-"));
+        writeFileSync(join(wdir, "main.scss"), '@use "style" as s;\n.a { color: s.$c; }\n');
+        writeFileSync(join(wdir, "_ſtyle.scss"), "$c: red;\n");
+        const outFile = join(wdir, "out.css");
+        const css = () => {
+          try {
+            return readFileSync(outFile, "utf8");
+          } catch {
+            return "";
+          }
+        };
+        let stdout = "";
+        const proc = spawn(process.execPath, [cliPath, "--no-source-map", "--no-poll", "--watch", join(wdir, "main.scss"), outFile], {
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        proc.stdout.on("data", (b) => (stdout += b));
+        try {
+          assert.ok(await until(() => stdout.includes("Sass is watching") && css().includes("red"), 20000), "watchcase-longs: initial");
+          await new Promise((r) => setTimeout(r, 400));
+          renameSync(join(wdir, "_ſtyle.scss"), join(wdir, "_style.scss"));
+          await new Promise((r) => setTimeout(r, 250));
+          writeFileSync(join(wdir, "_style.scss"), "$c: orange;\n");
+          assert.ok(await until(() => css().includes("orange"), 20000), "watchcase-longs: edit after _ſtyle -> _style rebuilds");
+        } finally {
+          proc.kill();
+          try { rmSync(wdir, { recursive: true, force: true }); } catch {}
+        }
+      }
+    }
+
     console.log("ok: cli --watch (case-insensitive) — output exclusion refresh, created load path casing, and case-only rename");
   }
 }

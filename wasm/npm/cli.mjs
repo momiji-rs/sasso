@@ -1539,10 +1539,8 @@ function runWatch(jobs, common, opts) {
   const foldName = (name) => (/[^\x00-\x7f]/.test(name) ? name.normalize("NFD").toLowerCase() : name.toLowerCase());
   const namesCouldAlias = (a, b) => {
     if (a === b) return true;
-    const aNonAscii = /[^\x00-\x7f]/.test(a);
-    const bNonAscii = /[^\x00-\x7f]/.test(b);
-    if (!aNonAscii && !bNonAscii) return a.toLowerCase() === b.toLowerCase();
-    return a.normalize("NFD").toLowerCase() === b.normalize("NFD").toLowerCase() || (aNonAscii && bNonAscii);
+    if (/[^\x00-\x7f]/.test(a) || /[^\x00-\x7f]/.test(b)) return true;
+    return a.toLowerCase() === b.toLowerCase();
   };
   const makePathResolver = () => {
     const ancestorCache = new Map();
@@ -1655,17 +1653,23 @@ function runWatch(jobs, common, opts) {
   // other's sources would otherwise wake each other up forever.
   const allOurs = new Set();
   const oursLowerBasenames = new Set();
+  let anyNonAsciiOur = false;
   const recordOurs = (u, resolve = watchKey) => {
     const outKey = resolve(u.output);
     const mapKey = resolve(`${u.output}.map`);
     for (const k of [outKey, `${outKey}.map`, mapKey]) {
       u.ours.add(k);
       allOurs.add(k);
-      oursLowerBasenames.add(foldName(basename(k)));
+      const base = basename(k);
+      oursLowerBasenames.add(foldName(base));
+      if (/[^\x00-\x7f]/.test(base)) anyNonAsciiOur = true;
     }
-    oursLowerBasenames.add(foldName(basename(u.output)));
-    oursLowerBasenames.add(foldName(`${basename(u.output)}.map`));
+    const rawBase = basename(u.output);
+    oursLowerBasenames.add(foldName(rawBase));
+    oursLowerBasenames.add(foldName(`${rawBase}.map`));
+    if (/[^\x00-\x7f]/.test(rawBase)) anyNonAsciiOur = true;
   };
+  const couldMatchOurs = (name) => oursLowerBasenames.has(foldName(name)) || anyNonAsciiOur || /[^\x00-\x7f]/.test(name);
   const refreshAllOurs = (resolve = watchKey) => {
     for (const u of units) recordOurs(u, resolve);
   };
@@ -1828,7 +1832,7 @@ function runWatch(jobs, common, opts) {
         // arbitrary. An explicit input already has its own file stamp.
         if (entry.isFile() && !isStylesheetName(entry.name)) continue;
         const full = join(dirKey, entry.name);
-        if (!allOurs.has(full) && COULD_BE_CASE_INSENSITIVE && oursLowerBasenames.has(foldName(entry.name))) {
+        if (!allOurs.has(full) && COULD_BE_CASE_INSENSITIVE && couldMatchOurs(entry.name)) {
           refreshAllOurs(resolve);
         }
         if (allOurs.has(full)) continue;
@@ -2044,7 +2048,7 @@ function runWatch(jobs, common, opts) {
       return;
     }
     const path = fn ? resolve(join(d, fn)) : null;
-    if (path && COULD_BE_CASE_INSENSITIVE && !allOurs.has(path) && oursLowerBasenames.has(foldName(basename(path)))) {
+    if (path && COULD_BE_CASE_INSENSITIVE && !allOurs.has(path) && couldMatchOurs(basename(path))) {
       refreshAllOurs(resolve);
     }
     if (path && COULD_BE_CASE_INSENSITIVE) {
@@ -2365,7 +2369,7 @@ function runWatch(jobs, common, opts) {
       if (!wake && COULD_BE_CASE_INSENSITIVE) {
         for (const stored of [...v.known]) {
           const base = basename(stored);
-          if (!writerFoldedBases.has(foldName(base)) && !(anyNonAsciiWriter && /[^\x00-\x7f]/.test(base))) {
+          if (!writerFoldedBases.has(foldName(base)) && !anyNonAsciiWriter && !/[^\x00-\x7f]/.test(base)) {
             continue;
           }
           const resolved = resolve(stored);
