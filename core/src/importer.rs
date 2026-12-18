@@ -506,15 +506,20 @@ impl FsImporter {
 /// cross-compile cache). Used internally by CLI watch/source-map paths and
 /// `pretty_name`.
 pub fn canonicalize_fs_path(p: &Path) -> PathBuf {
-    let normalized = lexical_absolute_normalized(p);
-    #[cfg(windows)]
-    let normalized = match normalized.to_str().and_then(uppercase_windows_drive) {
-        Some(up) => PathBuf::from(up),
-        None => normalized,
-    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        lexical_absolute_normalized(p)
+    }
     #[cfg(any(windows, target_os = "macos"))]
-    let normalized = real_case_path(&normalized, None);
-    normalized
+    {
+        let normalized = lexical_absolute_normalized(p);
+        #[cfg(windows)]
+        let normalized = match normalized.to_str().and_then(uppercase_windows_drive) {
+            Some(up) => PathBuf::from(up),
+            None => normalized,
+        };
+        real_case_path(&normalized, None)
+    }
 }
 
 /// Return `(raw_cwd, canon_cwd)` for diagnostic frame relativization.

@@ -1817,6 +1817,7 @@ function runWatch(jobs, common, opts) {
   const surveyNeighbours = (dirs, resolve = makePathResolver()) => {
     const seen = new Map();
     const renamedDirs = [];
+    let refreshedOurs = false;
     for (const d of dirs) {
       let entries;
       try {
@@ -1832,8 +1833,9 @@ function runWatch(jobs, common, opts) {
         // arbitrary. An explicit input already has its own file stamp.
         if (entry.isFile() && !isStylesheetName(entry.name)) continue;
         const full = join(dirKey, entry.name);
-        if (!allOurs.has(full) && COULD_BE_CASE_INSENSITIVE && couldMatchOurs(entry.name)) {
+        if (!allOurs.has(full) && !refreshedOurs && COULD_BE_CASE_INSENSITIVE && couldMatchOurs(entry.name)) {
           refreshAllOurs(resolve);
+          refreshedOurs = true;
         }
         if (allOurs.has(full)) continue;
         let st;

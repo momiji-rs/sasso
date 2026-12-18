@@ -1260,6 +1260,10 @@ struct Outcome {
     /// the wrong question and "did we change what is in it" is the right
     /// one.
     disturbed: Vec<PathBuf>,
+    /// True when `--watch` saw the output alias a source of this compile
+    /// (so it was left untouched, and its symlink target must enter
+    /// `watch_known` before the target can be deleted).
+    aliased_source: bool,
 }
 
 impl Outcome {
@@ -1271,6 +1275,7 @@ impl Outcome {
             loaded: Vec::new(),
             unresolved: Vec::new(),
             disturbed: Vec::new(),
+            aliased_source: false,
         }
     }
 }
@@ -2648,6 +2653,7 @@ fn compile_source(unit: &Unit, source: &str, shared: &Shared) -> Outcome {
         loaded: importer.loaded_stamps(),
         unresolved: importer.unresolved_urls(),
         disturbed: Vec::new(),
+        aliased_source: false,
     };
     match compiled {
         // `--no-css`: the compile (and its diagnostics) was all that was wanted.
@@ -2705,7 +2711,10 @@ fn compile_source(unit: &Unit, source: &str, shared: &Shared) -> Outcome {
             // its `deps` are the truth about what it read. See
             // `aliases_a_source_or_remembered`.
             Target::File(output)
-                if shared.watch && aliases_a_source(output, unit, &importer.attempted_paths()) => {}
+                if shared.watch && aliases_a_source(output, unit, &importer.attempted_paths()) =>
+            {
+                outcome.aliased_source = true;
+            }
             Target::File(output)
                 if shared.update && output_is_fresh(output, unit.source_path(), &importer.loaded_paths()) => {
             }
@@ -2935,6 +2944,7 @@ fn run_watch(units: &[Unit], shared: &Shared, jobs: usize, stop_on_error: bool) 
             };
             let mut ok = true;
             let mut disturbed: Vec<PathBuf> = Vec::new();
+            let mut aliased_outputs: Vec<&Path> = Vec::new();
             {
                 let mut stdout = std::io::stdout().lock();
                 let mut stderr = std::io::stderr().lock();
@@ -2955,6 +2965,11 @@ fn run_watch(units: &[Unit], shared: &Shared, jobs: usize, stop_on_error: bool) 
                     };
                     if outcome.status != Status::Ok {
                         ok = false;
+                    }
+                    if outcome.aliased_source {
+                        if let Target::File(output) = &units[i].target {
+                            aliased_outputs.push(output.as_path());
+                        }
                     }
                     // Follow the ENTRY too. A compile that failed before
                     // reading anything — a parse error in the entry, an
@@ -3021,6 +3036,17 @@ fn run_watch(units: &[Unit], shared: &Shared, jobs: usize, stop_on_error: bool) 
                         if let Some(dest) = link_destination(&watch_cwd.join(f)) {
                             known.insert(resolved_dir_key(&dest, &watch_cwd));
                         }
+                    }
+                }
+                // On case-insensitive macOS, an output symlink `out.css ->
+                // _dep.scss` can spell the dependency differently from the
+                // importer's `_Dep.scss`. Recording aliased output targets
+                // while `_Dep.scss` still exists keeps the dangling target
+                // protected after `_Dep.scss` is deleted.
+                for output in aliased_outputs {
+                    known.insert(resolved_dir_key(output, &watch_cwd));
+                    if let Some(dest) = link_destination(&watch_cwd.join(output)) {
+                        known.insert(resolved_dir_key(&dest, &watch_cwd));
                     }
                 }
             }
