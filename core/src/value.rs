@@ -1127,6 +1127,14 @@ impl Map {
         }
     }
 
+    /// Construct a map that shares an existing entry vector. Used by
+    /// `meta.keywords`, whose argument-list storage is already an
+    /// `Rc<Vec<(Value, Value)>>`. Map updates copy on write, so the argument
+    /// list and the returned map stay independent.
+    pub(crate) fn from_shared(entries: Rc<Vec<(Value, Value)>>) -> Self {
+        Map { entries }
+    }
+
     /// Look up a value by key (Sass `==`), or `None` when absent.
     pub(crate) fn get(&self, key: &Value) -> Option<&Value> {
         self.entries.iter().find(|(k, _)| k.sass_eq(key)).map(|(_, v)| v)
