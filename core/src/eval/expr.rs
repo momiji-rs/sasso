@@ -212,7 +212,7 @@ impl<'a> Evaluator<'a> {
         crate::stack::check()?;
         match expr {
             Expr::Number(v, unit) => Ok(Value::Number(Number::with_shared_unit(*v, unit))),
-            Expr::Color(c) => Ok(Value::color((**c).clone())),
+            Expr::Color(c) => Ok(Value::Color(Rc::clone(c))),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Null => Ok(Value::Null),
             Expr::Parent => Ok(self.parent_selector_value()),

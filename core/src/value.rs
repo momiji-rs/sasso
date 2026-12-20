@@ -38,24 +38,26 @@ pub(crate) enum Value {
     /// `number`) when the value crosses a variable, function/mixin, or
     /// arithmetic boundary — matching dart-sass.
     ///
-    /// The quotient is boxed: `(Number, String)` is 56 bytes and, with
+    /// The quotient is shared: `(Number, String)` is 56 bytes and, with
     /// `Color`, was one of the variants that pinned `Value` at 64. Slash
-    /// values exist only for the deprecated `a / b` literal form.
-    Slash(Box<Number>, String),
+    /// values exist only for the deprecated `a / b` literal form. `Rc` so
+    /// cloning a slash value is a refcount bump.
+    Slash(Rc<Number>, String),
     /// A `calc()` calculation that could not be reduced to a single number
     /// (e.g. it contains `var()`, an interpolation, or incompatible units).
     /// Stored as its simplified operand tree for canonical serialization.
     ///
-    /// Boxed: `CalcNode` is 40 bytes, and calculations are not on the
-    /// number/list/string hot path.
-    Calc(Box<CalcNode>),
+    /// Shared: `CalcNode` is 40 bytes, and calculations are not on the
+    /// number/list/string hot path. `Rc` so cloning a calculation is a
+    /// refcount bump rather than a new allocation.
+    Calc(Rc<CalcNode>),
     /// A first-class function reference (`meta.get-function(...)`), invoked via
     /// `meta.call`. Not a valid CSS value; `inspect` renders it as
     /// `get-function("name")`.
     ///
-    /// Boxed: `SassFunction` is 48 bytes. First-class functions are never
-    /// emitted as CSS.
-    Function(Box<SassFunction>),
+    /// Shared: `SassFunction` is 48 bytes. First-class functions are never
+    /// emitted as CSS. `Rc` so cloning a function reference is a refcount bump.
+    Function(Rc<SassFunction>),
     /// A first-class mixin reference (`meta.get-mixin(...)`), invoked via
     /// `@include meta.apply(...)`. Not a valid CSS value; `inspect` renders it
     /// as `get-mixin("name")`.
@@ -116,7 +118,7 @@ impl SassModule {
 /// `Value` is moved/cloned constantly (every scope slot, every `Vec<Value>`
 /// element, every `$var` read), so its size is a hot-path constant. On 64-bit
 /// the inline `Number` (32 bytes) sets the width: `Color`, `Slash`, `Calc` and
-/// `Function` are behind pointers, and a list's keyword map is boxed, so
+/// `Function` are behind pointers, and a list's keyword map is shared, so
 /// `Value` is 40 bytes. Bump this only with a deliberate measurement.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Value>() <= 40);
@@ -953,7 +955,9 @@ pub(crate) struct List {
     /// is 24 bytes and, with the item `Rc`, made `List` 48 — wider than
     /// `Number`, which is what now sets `Value`'s size. `Rc` rather than
     /// `Box` because cloning a list is a `$var` read, and the keyword map is
-    /// immutable once the argument list is built.
+    /// immutable once the argument list is built. An argument list with no
+    /// leftover keywords still stores `Some`, sharing one empty map so a
+    /// positional-only `$args...` call does not allocate a fresh `Rc`.
     pub keywords: Option<Rc<Vec<(Value, Value)>>>,
 }
 
@@ -1073,6 +1077,31 @@ impl List {
             keywords: None,
         }
     }
+
+    /// The keyword map of an argument list. Empty maps share one `Rc` allocated
+    /// outside the compile arena, so a positional-only `$args...` call does not
+    /// leave a fresh allocation behind until the scope resets.
+    pub(crate) fn argument_keywords(kw: Vec<(Value, Value)>) -> Option<Rc<Vec<(Value, Value)>>> {
+        Some(if kw.is_empty() {
+            empty_keywords()
+        } else {
+            Rc::new(kw)
+        })
+    }
+}
+
+/// One empty keyword vector, reused by every argument list that captured no
+/// named arguments. Allocated with the arena paused: a thread-local created
+/// inside a compile scope would otherwise point into the bump region and
+/// dangle after the scope resets.
+fn empty_keywords() -> Rc<Vec<(Value, Value)>> {
+    thread_local! {
+        static EMPTY: Rc<Vec<(Value, Value)>> = {
+            let _paused = crate::arena::pause();
+            Rc::new(Vec::new())
+        };
+    }
+    EMPTY.with(Rc::clone)
 }
 
 /// A map value: an ordered list of key/value entries. Insertion order is
@@ -1331,19 +1360,20 @@ impl Value {
         Self::Color(Rc::new(c))
     }
 
-    /// Wrap a calculation tree.
+    /// Wrap a calculation tree. Shared so cloning a calculation — a list
+    /// element, a `$var` read — is a refcount bump rather than a new box.
     pub(crate) fn calc(c: CalcNode) -> Self {
-        Self::Calc(Box::new(c))
+        Self::Calc(Rc::new(c))
     }
 
     /// Wrap a first-class function reference.
     pub(crate) fn function(f: SassFunction) -> Self {
-        Self::Function(Box::new(f))
+        Self::Function(Rc::new(f))
     }
 
     /// Wrap a slash-division quotient and its authored `left/right` spelling.
     pub(crate) fn slash(n: Number, repr: String) -> Self {
-        Self::Slash(Box::new(n), repr)
+        Self::Slash(Rc::new(n), repr)
     }
 
     /// The number inside a `Number` or a `Slash`. Callers that already matched
@@ -1545,7 +1575,7 @@ impl Value {
     /// their slash spelling, so lists are returned unchanged.
     pub(crate) fn without_slash(self) -> Value {
         match self {
-            Value::Slash(n, _) => Value::Number(*n),
+            Value::Slash(n, _) => Value::Number((*n).clone()),
             other => other,
         }
     }

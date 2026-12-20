@@ -202,7 +202,7 @@ pub(crate) fn bind_host_args(
             items: remaining.into(),
             sep: rest_sep,
             bracketed: false,
-            keywords: Some(Rc::new(kw)),
+            keywords: List::argument_keywords(kw),
         }));
     } else if pos_iter.next().is_some() {
         return Err(format!("{fn_name} was passed too many arguments."));
@@ -789,7 +789,7 @@ fn read_value(r: &mut Reader<'_>) -> Result<Value, String> {
                 items: items.into(),
                 sep,
                 bracketed,
-                keywords: keywords.map(Rc::new),
+                keywords: keywords.and_then(List::argument_keywords),
             })
         }
         TAG_MAP => {

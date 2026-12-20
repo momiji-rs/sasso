@@ -4959,7 +4959,7 @@ fn is_complete_calculation(s: &str) -> bool {
 fn value_to_calc_node(v: Value) -> CalcNode {
     match v.without_slash() {
         Value::Number(n) => CalcNode::Number(n),
-        Value::Calc(node) => *node,
+        Value::Calc(node) => (*node).clone(),
         other => CalcNode::Str(other.to_css(false)),
     }
 }

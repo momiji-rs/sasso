@@ -389,7 +389,7 @@ impl<'a> Evaluator<'a> {
                         items: remaining,
                         sep: rest_sep,
                         bracketed: false,
-                        keywords: Some(Rc::new(kw)),
+                        keywords: List::argument_keywords(kw),
                     }),
                 );
             }
