@@ -260,7 +260,8 @@ impl SmCollector {
     /// that source map consumers can identify the line-spanning mappings". A
     /// multi-line selector list, a multi-line comment or a re-indented custom
     /// property value thus maps every one of its output lines back to the
-    /// construct's start. `from` is the body offset where the span's text
+    /// construct's start, except an empty line, which dart 1.104.1 leaves
+    /// unmapped. `from` is the body offset where the span's text
     /// began (just after its [`SmCollector::record`]); the caller has already
     /// appended the whole span. No-op with nothing recorded yet.
     pub(crate) fn span_newlines(&mut self, body: &str, from: usize) {
@@ -270,6 +271,17 @@ impl SmCollector {
         let mut added = false;
         for (i, b) in body[from..].bytes().enumerate() {
             if b == b'\n' {
+                // dart's `_writeLine` drops an entry that sits where its line
+                // ends; inside a span that is the continuation entry of an
+                // empty line (a blank line of a multi-line comment).
+                if added
+                    && self
+                        .entries
+                        .last()
+                        .is_some_and(|entry| entry.byte_off as usize == from + i)
+                {
+                    self.entries.pop();
+                }
                 self.entries.push(RawEntry {
                     byte_off: (from + i + 1) as u32,
                     ..last

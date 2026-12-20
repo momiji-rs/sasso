@@ -236,17 +236,7 @@ for one, where the equivalent map check recurses. Eight shapes emit a meaningles
 property value — or, through an interpolated property name, a meaningless
 property. Measured 2026-09-29.
 
-### 1.8 Extra source-map segments on empty lines in expanded USWDS
-
-Compile the pinned USWDS entry (`@forward "uswds";`, commit `95717ff`) with
-`--style=expanded --embed-source-map --embed-sources` and its packages load
-path. The CSS matches Dart Sass 1.104.1 byte for byte. All 22,776 of Dart's
-mapping segments agree at their generated coordinates. Sasso emits another 41
-segments at column zero of empty generated lines. The compressed source map
-matches byte for byte. Measured on 2026-12-10.
-[Framework entry and load path](../bench/real-world/projects.json)
-
-### 1.9 Variable views across forwards and legacy imports
+### 1.8 Variable views across forwards and legacy imports
 
 Measured on 2026-12-11 with the Dart Sass 1.104.1 CLI in expanded and compressed mode, with and without an external source map.
 
@@ -258,7 +248,7 @@ Measured on 2026-12-11 with the Dart Sass 1.104.1 CLI in expanded and compressed
 | Declare a variable before the first legacy import of a same-named forward, then emit its value | The CSS and source map use the forwarded definition | The CSS uses the forwarded definition and the map points to the earlier local declaration |
 | Configure a module's starred variable with a non-null value using `@use … with` or `@forward … with` | Maps the value to the configuring expression | Emits the configured CSS with the value's mapping segment omitted |
 
-### 1.10 Indentation in preserved comments in compressed CSS
+### 1.9 Indentation in preserved comments in compressed CSS
 
 On the pinned Bootstrap entry (`d35950e`), sasso 0.22.3 keeps two extra spaces
 on each of four lines of the license comment. On Nextcloud (`4d3b85a`), it
