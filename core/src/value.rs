@@ -1101,7 +1101,14 @@ fn empty_keywords() -> Rc<Vec<(Value, Value)>> {
             Rc::new(Vec::new())
         };
     }
-    EMPTY.with(Rc::clone)
+    // `try_with`: a thread-local destructor can compile after this slot has
+    // already been destroyed. `with` panics there, and a panic during thread
+    // teardown aborts the host. A fresh empty vector is the right fallback:
+    // nothing can still be sharing the destroyed cache.
+    EMPTY.try_with(Rc::clone).unwrap_or_else(|_| {
+        let _paused = crate::arena::pause();
+        Rc::new(Vec::new())
+    })
 }
 
 /// A map value: an ordered list of key/value entries. Insertion order is
@@ -1125,14 +1132,6 @@ impl Map {
         Map {
             entries: Rc::new(entries),
         }
-    }
-
-    /// Construct a map that shares an existing entry vector. Used by
-    /// `meta.keywords`, whose argument-list storage is already an
-    /// `Rc<Vec<(Value, Value)>>`. Map updates copy on write, so the argument
-    /// list and the returned map stay independent.
-    pub(crate) fn from_shared(entries: Rc<Vec<(Value, Value)>>) -> Self {
-        Map { entries }
     }
 
     /// Look up a value by key (Sass `==`), or `None` when absent.

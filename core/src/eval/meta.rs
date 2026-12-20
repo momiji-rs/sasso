@@ -320,9 +320,17 @@ impl<'a> Evaluator<'a> {
             .or_else(|| named.iter().find(|(n, _)| n == "args").map(|(_, v)| v))
             .ok_or_else(|| Error::at("Missing argument $args.".to_string(), pos))?;
         match v {
-            Value::List(l) if l.keywords.is_some() => Ok(Value::Map(Map::from_shared(Rc::clone(
-                l.keywords.as_ref().unwrap(),
-            )))),
+            // A fresh map, not a share of the argument list's storage.
+            // `sass_eq` treats two maps with the same `Rc` as equal without
+            // walking their values, which is what makes a NaN map equal to
+            // itself. Two `meta.keywords` results are distinct maps: dart-sass
+            // 1.104.1 answers `false` for
+            // `meta.keywords($args) == meta.keywords($args)` when a keyword is
+            // `math.div(0, 0)` (measured 2026-12-20). Sharing the `Rc` made
+            // that comparison `true`.
+            Value::List(l) if l.keywords.is_some() => Ok(Value::Map(Map::new(
+                l.keywords.as_deref().cloned().unwrap_or_default(),
+            ))),
             other => Err(Error::at(
                 format!("$args: {} is not an argument list.", other.to_inspect_message()),
                 pos,
