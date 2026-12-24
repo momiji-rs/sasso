@@ -394,13 +394,18 @@ impl<'a> Evaluator<'a> {
         if views.is_empty() {
             return;
         }
-        let taken = KINDS.map(|kind| {
+        let collect_taken = |kind| {
             let keys: Vec<_> = views.iter().map(|v| v.keys(kind)).collect();
             let names = keys.iter().flat_map(|k| k.names().map(str::to_string));
             names.collect::<FxHashSet<String>>()
-        });
+        };
+        let taken = PerKind {
+            vars: collect_taken(MemberKind::Variable),
+            functions: collect_taken(MemberKind::Function),
+            mixins: collect_taken(MemberKind::Mixin),
+        };
         for kind in KINDS {
-            recorder.names.of_mut(kind).remove_all(&taken[kind as usize]);
+            recorder.names.of_mut(kind).remove_all(taken.of(kind));
         }
         // A forward that loses a name moves behind the ones that do not.
         let mut kept = Vec::new();
@@ -409,7 +414,7 @@ impl<'a> Evaluator<'a> {
             let mut loses = false;
             for kind in KINDS {
                 let keys = view.keys(kind);
-                let lost = keys.names().filter(|n| taken[kind as usize].contains(*n));
+                let lost = keys.names().filter(|n| taken.of(kind).contains(*n));
                 let lost: Vec<String> = lost.map(str::to_string).collect();
                 loses |= !lost.is_empty();
                 view.shadowed.of_mut(kind).extend(lost);

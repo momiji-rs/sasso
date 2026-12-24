@@ -3434,6 +3434,20 @@ fn module_members_list_in_declaration_order() {
     ] {
         assert_eq!(keys("variables", module.to_string()), expected, "{module}");
     }
+
+    // Variable-only `@import`ed `@forward` shadows a direct `@forward` even
+    // when variables, functions and mixins do not share names.
+    write("va", "$z: 1; $a: 2;\n".to_string());
+    write("vb", "$z: 9; $b: 3;\n".to_string());
+    write("fvb", "@forward \"vb\";\n".to_string());
+    assert_eq!(
+        keys(
+            "variables",
+            "@forward \"va\";\n@import \"fvb\";\n$own: 4;\n".to_string()
+        ),
+        "a, z, b, own"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
