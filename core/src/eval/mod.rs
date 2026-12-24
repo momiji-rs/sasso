@@ -4539,6 +4539,7 @@ impl<'a> Evaluator<'a> {
                             let result = self
                                 .exec(&sheet.stmts, parents, sink)
                                 .and_then(|_| self.settle_global_slots(&sheet.stmts))
+                                .map(|_| self.forwarded.finish_variable_views())
                                 .map_err(|e| self.finalize_error(e));
                             self.leave_call(saved_member);
                             self.current_url = saved_import_url;

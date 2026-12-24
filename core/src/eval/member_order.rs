@@ -114,8 +114,7 @@ impl OrderRecorder {
 /// One `@forward`, as the member listing sees it.
 pub(super) struct ForwardView {
     module: Rc<Module>,
-    /// Capture the live variable view at forward time, even if the first
-    /// listing happens after another call has extended the source module.
+    /// Number of late variables visible when this view was sealed.
     late_count: usize,
     /// Canonical, like every name here.
     prefix: Option<String>,
@@ -160,18 +159,28 @@ impl ForwardView {
         }
     }
 
+    fn unfiltered_vars(&self) -> bool {
+        self.show.is_none() && self.hide.vars.is_empty() && self.shadowed.vars.is_empty()
+    }
+
     fn keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
         self.filter_keys(kind, self.module.member_keys(kind))
     }
 
     fn filter_keys(&self, kind: MemberKind, mut keys: Rc<MemberKeys>) -> Rc<MemberKeys> {
-        if matches!(kind, MemberKind::Variable) && self.late_count != 0 && keys.parts.is_empty() {
+        if matches!(kind, MemberKind::Variable) && self.late_count != 0 {
             let late = self.module.order.late_vars.borrow();
-            let names = keys
-                .names()
-                .map(str::to_owned)
-                .chain(late[..self.late_count].iter().cloned());
-            keys = MemberKeys::flat(names.collect());
+            let visible = &late[..self.late_count];
+            if keys.parts.is_empty() {
+                let names = keys.names().map(str::to_owned).chain(visible.iter().cloned());
+                keys = MemberKeys::flat(names.collect());
+            } else if self.prefix.is_none() && self.unfiltered_vars() {
+                // A plain forward replays the live parts of a merged map.
+                // Its own declarations always form the final part.
+                if let Some(own) = Rc::make_mut(&mut keys).parts.last_mut() {
+                    own.extend_from_slice(visible);
+                }
+            }
         }
         if let Some(prefix) = &self.prefix {
             keys = MemberKeys::flat(keys.names().map(|n| format!("{prefix}{n}")).collect());
@@ -192,7 +201,39 @@ impl ForwardView {
     }
 }
 
+impl Forwarded {
+    /// A callable may extend an already forwarded module while this sheet
+    /// runs. At sheet end capture those variables with their original write
+    /// targets. A show/hide view fixed its keys at the directive instead.
+    pub(super) fn finish_variable_views(&mut self) {
+        for view in &mut self.views {
+            let module = &view.module;
+            let late = module.order.late_vars.borrow();
+            if late.len() == view.late_count || !view.unfiltered_vars() {
+                continue;
+            }
+            let prefix = view.prefix.as_deref().unwrap_or_default();
+            for name in &late[view.late_count..] {
+                let key = format!("{prefix}{name}");
+                if is_private_member(&key) {
+                    continue;
+                }
+                if let Some(value) = module.var(name) {
+                    let origin = VarOrigin {
+                        module: Rc::clone(module),
+                        name: Rc::from(name.as_str()),
+                        span: module.var_span(name),
+                    };
+                    self.vars.entry(key).or_insert((value, Rc::new(origin)));
+                }
+            }
+            view.late_count = late.len();
+        }
+    }
+}
+
 /// The keys of one of dart's member maps.
+#[derive(Clone)]
 pub(super) struct MemberKeys {
     /// Each name with the index in `parts` of the map it is read from.
     entries: Vec<(String, usize)>,

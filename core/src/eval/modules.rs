@@ -1598,6 +1598,7 @@ impl<'a> Evaluator<'a> {
             self.warn_import_rules(&sheet.stmts);
             self.exec(&sheet.stmts, &[], sink)
                 .and_then(|_| self.settle_global_slots(&sheet.stmts))
+                .map(|_| self.forwarded.finish_variable_views())
         };
         // Render a body error NOW, while the module's url/source and the
         // loader's `@use`/`@forward` frame are still current — after the

@@ -3587,6 +3587,11 @@ fn module_members_escaped_mixin_extends_only_live_variable_maps() {
                 "@mixin init { $z: 1 !global; $a: 2 !global; }".into(),
             ),
             ("dep".into(), "$d: 9;".into()),
+            ("merged".into(), format!("@forward 'dep'; {holder}")),
+            (
+                "write".into(),
+                "@use 'merged'; @use 'sass:meta'; @include meta.apply(merged.$handler);".into(),
+            ),
             ("source".into(), holder.into()),
             (
                 "caller".into(),
@@ -3616,6 +3621,26 @@ fn module_members_escaped_mixin_extends_only_live_variable_maps() {
             "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v: map.keys(meta.module-variables('o')) }"
         ),
         "a {\n  v: \"handler\", \"z\", \"a\";\n}"
+    );
+    // An unfiltered forward replays the underlying parts of a merged map.
+    assert_eq!(
+        run(
+            "@use 'write'; @forward 'merged';",
+            "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v: map.keys(meta.module-variables('o')) }"
+        ),
+        "a {\n  v: \"d\", \"handler\", \"z\", \"a\";\n}"
+    );
+    // Plain and prefixed views can acquire keys until the forwarding
+    // stylesheet finishes. A filtered view has already selected its keys.
+    assert_eq!(
+        run("@forward 'source' as p-*; @use 'source'; @use 'sass:meta'; @include meta.apply(source.$handler);",
+            "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v: map.keys(meta.module-variables('o')); z: o.$p-z; a: o.$p-a }"),
+        "a {\n  v: \"p-handler\", \"p-z\", \"p-a\";\n  z: 1;\n  a: 2;\n}"
+    );
+    assert_eq!(
+        run("@forward 'source' hide $z; @use 'source'; @use 'sass:meta'; @include meta.apply(source.$handler);",
+            "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v: meta.inspect(map.keys(meta.module-variables('o'))) }"),
+        "a {\n  v: (\"handler\",);\n}"
     );
 }
 
