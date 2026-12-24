@@ -35,9 +35,12 @@ Conformance is tracked separately as a ratchet against the official
   does, by declaration and with forwarded members first, instead of sorted by
   name. A stylesheet that loops over a module to emit custom properties now
   emits them in the same order as dart-sass (`#209`).
-- A module now exposes unassigned `!global` variables from functions, mixins
-  and content blocks as `null` when the stylesheet finishes. Calling the
-  function or mixin later updates the value without moving the map key.
+- Unassigned `!global` variables from functions, mixins and content blocks
+  become `null` when their stylesheet finishes. At module level, a later
+  assignment keeps the variable's position in `meta.module-variables()`.
+  Inside a rule, an imported stylesheet can create a local binding even
+  when an outer variable is `null`. If a mixin saved from that import later
+  creates module variables, the live map lists them in assignment order.
 
 ## [0.23.3] - 2026-12-17
 
