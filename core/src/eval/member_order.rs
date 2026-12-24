@@ -329,10 +329,8 @@ impl Module {
         };
         let keys = self.member_keys(kind);
         let mut names: Vec<String> = keys.names().filter_map(|n| left.take(n)).collect();
-        // A variable can still appear after the module has loaded: one of its
-        // mixins may `@import` a file that writes a new `!global`. Those have
-        // no recorded place, so they go last, in an order that is at least
-        // the same on every run.
+        // Callable globals already have positions at sheet end. Preserve
+        // any untracked public keys defensively in a deterministic order.
         let mut late: Vec<String> = left.into_iter().collect();
         late.sort();
         names.extend(late);
