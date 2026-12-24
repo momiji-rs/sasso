@@ -359,13 +359,18 @@ impl<'a> Evaluator<'a> {
         for stmt in stmts {
             let body: &[Stmt] = match stmt {
                 Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => {
-                    if self.scopes[0].borrow().contains_key(&v.name)
+                    // A rule-scoped import settles in the current scope.
+                    // Only an executed !global assignment targets the root.
+                    if self
+                        .scopes
+                        .iter()
+                        .rev()
+                        .any(|scope| scope.borrow().contains_key(&v.name))
                         || self.star_variable(&v.name, v.span.0)?.is_some()
                     {
                         continue;
                     }
-                    self.scopes[0].borrow_mut().insert(v.name.clone(), Value::Null);
-                    self.record_global_variable(&v.name, true);
+                    self.assign(&v.name, Value::Null, VarSpan::default());
                     continue;
                 }
                 Stmt::If(branches) => {
