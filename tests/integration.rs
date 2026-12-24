@@ -3379,7 +3379,6 @@ fn a_callable_value_is_named_by_its_declaration() {
 fn module_globals(module: &str, action: &str) -> Result<String, sasso::Error> {
     let importer = MemImporter(HashMap::from([
         ("o".into(), format!("@use 'sass:meta'; {module}")),
-        ("dep".into(), "$b: 9;".into()),
         ("extra".into(), "@mixin t { $y: 1 !global; } $p: 3;".into()),
     ]));
     let entry = format!(
@@ -3514,59 +3513,85 @@ fn module_members_list_in_declaration_order() {
         let one = |n: &&str| format!("${n}: 1;\n@function {n}() {{@return 1}}\n@mixin {n} {{a: b}}\n");
         names.iter().map(one).collect()
     }
-    let dir = std::env::temp_dir().join(format!("sasso_member_order_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    let write = |name: &str, text: String| std::fs::write(dir.join(format!("_{name}.scss")), text).unwrap();
-    write("in1", declare(&["zzz", "mmm", "aaa"]));
-    write("in2", declare(&["yy", "mmm", "bb"]));
-    write("mid", format!("@forward \"in1\";\n{}", declare(&["zzz", "bbb"])));
-    write("fwd1", "@forward \"in1\";\n".to_string());
-    write("fwd2", "@forward \"in2\";\n".to_string());
-    write(
-        "slots",
-        "$zp: 1;\n@if false {$gg: 1 !global}\n$ap: 1;\n".to_string(),
-    );
-
-    let imp = sasso::FsImporter::new(vec![dir.clone()]);
     let keys = |kind: &str, module: String| {
-        write("o", module);
+        let imp = MemImporter(HashMap::from([
+            ("o".into(), module),
+            ("in1".into(), declare(&["zzz", "mmm", "aaa"])),
+            ("in2".into(), declare(&["yy", "mmm", "bb"])),
+            (
+                "mid".into(),
+                format!("@forward 'in1';\n{}", declare(&["zzz", "bbb"])),
+            ),
+            ("fwd1".into(), "@forward 'in1';".into()),
+            ("fwd2".into(), "@forward 'in2';".into()),
+            (
+                "slots".into(),
+                "$zp: 1; @if false { $gg: 1 !global } $ap: 1;".into(),
+            ),
+            ("va".into(), "$z: 1; $a: 2;".into()),
+            ("vb".into(), "$z: 9; $b: 3;".into()),
+            ("fvb".into(), "@forward 'vb';".into()),
+        ]));
         let entry = format!(
-            "@use \"sass:map\";\n@use \"sass:meta\";\n@use \"o\";\n\
-             a {{b: map.keys(meta.module-{kind}(\"o\"))}}\n"
+            "@use 'sass:map'; @use 'sass:meta'; @use 'o'; a {{ b: map.keys(meta.module-{kind}('o')) }}"
         );
-        let css = compile(&entry, &Options::default().with_importer(&imp)).expect("compile");
-        let list = css
-            .strip_prefix("a {\n  b: ")
-            .and_then(|c| c.strip_suffix(";\n}"));
-        list.expect("one declaration").replace('"', "")
+        compile(&entry, &Options::default().with_importer(&imp)).expect("compile")
     };
 
     // The same answer for all three kinds.
     for (rules, own, expected) in [
-        ("", &["zeta", "alpha", "mid", "zeta"][..], "zeta, alpha, mid"),
+        (
+            "",
+            &["zeta", "alpha", "mid", "zeta"][..],
+            "a {\n  b: \"zeta\", \"alpha\", \"mid\";\n}",
+        ),
         // Forwarded members come first, each module's in its own order.
-        ("@forward \"in1\";", &["z", "a"], "zzz, mmm, aaa, z, a"),
-        ("@forward \"in1\" as p_*;", &["b"], "p-zzz, p-mmm, p-aaa, b"),
+        (
+            "@forward \"in1\";",
+            &["z", "a"],
+            "a {\n  b: \"zzz\", \"mmm\", \"aaa\", \"z\", \"a\";\n}",
+        ),
+        (
+            "@forward \"in1\" as p_*;",
+            &["b"],
+            "a {\n  b: \"p-zzz\", \"p-mmm\", \"p-aaa\", \"b\";\n}",
+        ),
         // `hide` filters; `show` lists in the clause's order.
-        ("@forward \"in1\" hide mmm, $mmm;", &["b"], "zzz, aaa, b"),
+        (
+            "@forward \"in1\" hide mmm, $mmm;",
+            &["b"],
+            "a {\n  b: \"zzz\", \"aaa\", \"b\";\n}",
+        ),
         (
             "@forward \"in1\" show mmm, $mmm, zzz, $zzz, aaa, $aaa;",
             &["b"],
-            "mmm, zzz, aaa, b",
+            "a {\n  b: \"mmm\", \"zzz\", \"aaa\", \"b\";\n}",
         ),
         // A redeclared member keeps the forwarded position...
-        ("@forward \"in1\";", &["mmm", "b"], "zzz, mmm, aaa, b"),
+        (
+            "@forward \"in1\";",
+            &["mmm", "b"],
+            "a {\n  b: \"zzz\", \"mmm\", \"aaa\", \"b\";\n}",
+        ),
         // ...until the module that did it is forwarded in turn: dart regroups
         // the keys by the module each is read from, unless a prefix or a
         // filter is in the way.
-        ("@forward \"mid\";", &["c"], "zzz, bbb, mmm, aaa, c"),
+        (
+            "@forward \"mid\";",
+            &["c"],
+            "a {\n  b: \"zzz\", \"bbb\", \"mmm\", \"aaa\", \"c\";\n}",
+        ),
         (
             "@forward \"mid\" as q-*;",
             &["c"],
-            "q-zzz, q-mmm, q-aaa, q-bbb, c",
+            "a {\n  b: \"q-zzz\", \"q-mmm\", \"q-aaa\", \"q-bbb\", \"c\";\n}",
         ),
         // An `@import`ed forward is a forward, and takes over earlier names.
-        ("@import \"fwd1\", \"fwd2\";", &["a"], "zzz, aaa, yy, mmm, bb, a"),
+        (
+            "@import \"fwd1\", \"fwd2\";",
+            &["a"],
+            "a {\n  b: \"zzz\", \"aaa\", \"yy\", \"mmm\", \"bb\", \"a\";\n}",
+        ),
     ] {
         for kind in ["variables", "functions", "mixins"] {
             let module = format!("{rules}\n{}", declare(own));
@@ -3577,14 +3602,17 @@ fn module_members_list_in_declaration_order() {
     // A nested `!global` is declared when it is assigned, or as null at the end
     // of the file that mentions it.
     for (module, expected) in [
-        ("$z: 1; @if false {$g: 1 !global} $b: 1;", "z, b, g"),
+        (
+            "$z: 1; @if false {$g: 1 !global} $b: 1;",
+            "a {\n  b: \"z\", \"b\", \"g\";\n}",
+        ),
         (
             "$z: 1; @mixin m {$g: 1 !global} $b: 1; @include m; $a: 1;",
-            "z, b, g, a",
+            "a {\n  b: \"z\", \"b\", \"g\", \"a\";\n}",
         ),
         (
             "$z: 1; @if false {$h: 1 !global} @import \"slots\"; $a: 1;",
-            "z, zp, ap, gg, a, h",
+            "a {\n  b: \"z\", \"zp\", \"ap\", \"gg\", \"a\", \"h\";\n}",
         ),
     ] {
         assert_eq!(keys("variables", module.to_string()), expected, "{module}");
@@ -3592,18 +3620,13 @@ fn module_members_list_in_declaration_order() {
 
     // Variable-only `@import`ed `@forward` shadows a direct `@forward` even
     // when variables, functions and mixins do not share names.
-    write("va", "$z: 1; $a: 2;\n".to_string());
-    write("vb", "$z: 9; $b: 3;\n".to_string());
-    write("fvb", "@forward \"vb\";\n".to_string());
     assert_eq!(
         keys(
             "variables",
             "@forward \"va\";\n@import \"fvb\";\n$own: 4;\n".to_string()
         ),
-        "a, z, b, own"
+        "a {\n  b: \"a\", \"z\", \"b\", \"own\";\n}"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every style rule is an `@extend` target, whether or not it emits anything
