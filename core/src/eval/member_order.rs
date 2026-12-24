@@ -1,0 +1,427 @@
+//! The order `meta.module-variables/-functions/-mixins` lists a user module's
+//! members in (#209).
+//!
+//! The member tables themselves are `HashMap`s, which is what the lookups on
+//! the hot path want and which has no order to report. So the order is recorded
+//! beside them: a module keeps the names IT declared, as it declared them, plus
+//! one [`ForwardView`] per `@forward`, and [`Module::member_keys`] combines the
+//! two only when a `meta.module-*` call asks.
+//!
+//! The combination ports dart's map views (`_EnvironmentModule._memberMap`,
+//! `MergedMapView`, `ForwardedModuleView`, `ShadowedModuleView`) rather than a
+//! rule of thumb, because their composition is observable: read against and
+//! measured with dart-sass 1.104.1 on 2026-12-24.
+
+use super::*;
+use crate::ast::ForwardMember;
+use crate::fxhash::FxHashSet;
+
+/// One `T` per kind of member.
+#[derive(Default)]
+pub(super) struct PerKind<T> {
+    vars: T,
+    functions: T,
+    mixins: T,
+}
+
+impl<T> PerKind<T> {
+    fn of(&self, kind: MemberKind) -> &T {
+        match kind {
+            MemberKind::Variable => &self.vars,
+            MemberKind::Function => &self.functions,
+            MemberKind::Mixin => &self.mixins,
+        }
+    }
+
+    fn of_mut(&mut self, kind: MemberKind) -> &mut T {
+        match kind {
+            MemberKind::Variable => &mut self.vars,
+            MemberKind::Function => &mut self.functions,
+            MemberKind::Mixin => &mut self.mixins,
+        }
+    }
+}
+
+/// Member names of each kind, canonical (dashed).
+type MemberNames = PerKind<Vec<String>>;
+
+/// The names a module declares, end to end in one buffer. Every module pays
+/// for recording and almost none is ever listed, so a name costs a copy here
+/// and not an allocation: one `String` each was 2.4% of the instructions of a
+/// compile that only declares members (measured 2026-12-24).
+#[derive(Default)]
+pub(super) struct DeclaredNames {
+    text: String,
+    /// Where each name ends in `text`.
+    ends: Vec<usize>,
+}
+
+impl DeclaredNames {
+    #[inline]
+    fn push(&mut self, name: &str) {
+        self.text.push_str(name);
+        self.ends.push(self.text.len());
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let name = &self.text[start..end];
+            start = end;
+            name
+        })
+    }
+
+    fn remove_all(&mut self, taken: &FxHashSet<String>) {
+        let mut kept = DeclaredNames::default();
+        for name in self.iter() {
+            if !taken.contains(normalize_var_name(name).as_ref()) {
+                kept.push(name);
+            }
+        }
+        *self = kept;
+    }
+}
+
+const KINDS: [MemberKind; 3] = [MemberKind::Variable, MemberKind::Function, MemberKind::Mixin];
+
+/// The declarations of the module being evaluated, in the order they ran.
+pub(super) struct OrderRecorder {
+    /// The module's global scope. A callable or `@content` block of another
+    /// module runs in that module's scopes, and its `!global` writes are not
+    /// this module's declarations.
+    scope: Scope,
+    /// As written: a variable's name is made canonical when it is listed.
+    pub(super) names: PerKind<DeclaredNames>,
+    /// `!global` variables whose null slot exists already but which nothing has
+    /// assigned. dart has no slot: it declares such a variable when assigned,
+    /// or as null once the stylesheet that mentions it ends.
+    unset: Vec<String>,
+}
+
+impl OrderRecorder {
+    pub(super) fn new(scope: &Scope) -> Self {
+        OrderRecorder {
+            scope: Rc::clone(scope),
+            names: PerKind::default(),
+            unset: Vec::new(),
+        }
+    }
+}
+
+/// One `@forward`, as the member listing sees it.
+pub(super) struct ForwardView {
+    module: Rc<Module>,
+    /// Canonical, like every name here.
+    prefix: Option<String>,
+    show: Option<MemberNames>,
+    hide: MemberNames,
+    /// Names a later `@import` of a forwarding file took over (dart's
+    /// `ShadowedModuleView`).
+    shadowed: MemberNames,
+}
+
+/// Split a `show`/`hide` list by member kind, keeping its order.
+fn clause_names(list: &[ForwardMember]) -> MemberNames {
+    let mut names = MemberNames::default();
+    for member in list {
+        match member {
+            ForwardMember::Var(n) => names.vars.push(normalize_var_name(n).into_owned()),
+            ForwardMember::Name(n) => {
+                let n = normalize_var_name(n).into_owned();
+                names.functions.push(n.clone());
+                names.mixins.push(n);
+            }
+        }
+    }
+    names
+}
+
+impl ForwardView {
+    pub(super) fn new(
+        module: Rc<Module>,
+        prefix: Option<&str>,
+        show: Option<&[ForwardMember]>,
+        hide: Option<&[ForwardMember]>,
+    ) -> Self {
+        ForwardView {
+            module,
+            prefix: prefix.map(|p| normalize_var_name(p).into_owned()),
+            show: show.map(clause_names),
+            hide: hide.map(clause_names).unwrap_or_default(),
+            shadowed: MemberNames::default(),
+        }
+    }
+
+    fn keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
+        let mut keys = self.module.member_keys(kind);
+        if let Some(prefix) = &self.prefix {
+            keys = MemberKeys::flat(keys.names().map(|n| format!("{prefix}{n}")).collect());
+        }
+        if let Some(show) = &self.show {
+            // The CLAUSE's order, not the module's: dart intersects the
+            // `show` set with the map's keys.
+            let present: FxHashSet<&str> = keys.names().collect();
+            let mut seen: FxHashSet<&str> = FxHashSet::default();
+            let shown = show.of(kind).iter().map(String::as_str);
+            let shown = shown.filter(|n| present.contains(n) && seen.insert(n));
+            let shown = MemberKeys::flat(shown.map(str::to_string).collect());
+            keys = shown;
+        } else {
+            keys = keys.without(self.hide.of(kind));
+        }
+        keys.without(self.shadowed.of(kind))
+    }
+}
+
+/// The keys of one of dart's member maps.
+pub(super) struct MemberKeys {
+    /// Each name with the index in `parts` of the map it is read from.
+    entries: Vec<(String, usize)>,
+    /// For a `MergedMapView`, the key lists of the maps it merged. Empty for
+    /// any other map.
+    parts: Vec<Vec<String>>,
+}
+
+impl MemberKeys {
+    fn flat(names: Vec<String>) -> Rc<Self> {
+        Rc::new(MemberKeys {
+            entries: names.into_iter().map(|n| (n, 0)).collect(),
+            parts: Vec::new(),
+        })
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(n, _)| n.as_str())
+    }
+
+    /// Drop `hidden` names. An empty list leaves the map as it is, merged or
+    /// not; a filtered one is no longer a `MergedMapView`.
+    fn without(self: Rc<Self>, hidden: &[String]) -> Rc<Self> {
+        if hidden.is_empty() {
+            return self;
+        }
+        let hidden: FxHashSet<&str> = hidden.iter().map(String::as_str).collect();
+        let kept = self.names().filter(|n| !hidden.contains(n));
+        MemberKeys::flat(kept.map(str::to_string).collect())
+    }
+
+    /// dart's `MergedMapView`. A repeated key keeps its first position and
+    /// reads from the last map that has it. A map that is itself merged is
+    /// taken apart, and its parts are added in the order its keys first read
+    /// from them: a module that shadows a forwarded member and is then
+    /// forwarded itself lists differently from the way it lists on its own.
+    fn merge(maps: &[Rc<MemberKeys>]) -> Rc<Self> {
+        let mut entries: Vec<(String, usize)> = Vec::new();
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::default();
+        let mut add = |part: Vec<String>| {
+            for name in &part {
+                if let Some(&at) = index.get(name) {
+                    entries[at].1 = parts.len();
+                } else {
+                    index.insert(name.clone(), entries.len());
+                    entries.push((name.clone(), parts.len()));
+                }
+            }
+            parts.push(part);
+        };
+        for map in maps {
+            if map.parts.is_empty() {
+                add(map.names().map(str::to_string).collect());
+                continue;
+            }
+            let mut added = vec![false; map.parts.len()];
+            for &(_, part) in &map.entries {
+                if !std::mem::replace(&mut added[part], true) {
+                    add(map.parts[part].clone());
+                }
+            }
+        }
+        Rc::new(MemberKeys { entries, parts })
+    }
+}
+
+/// A module's recorded order and the listings computed from it. Neither changes
+/// once the module has loaded, so each listing is computed at most once; that
+/// also keeps a deep diamond of `@forward`s linear.
+pub(super) struct ModuleOrder {
+    own: PerKind<DeclaredNames>,
+    forwards: Vec<ForwardView>,
+    keys: [std::cell::OnceCell<Rc<MemberKeys>>; 3],
+}
+
+impl ModuleOrder {
+    pub(super) fn new(own: PerKind<DeclaredNames>, forwards: Vec<ForwardView>) -> Self {
+        ModuleOrder {
+            own,
+            forwards,
+            keys: Default::default(),
+        }
+    }
+}
+
+impl Module {
+    /// The public members of one kind, in dart's order: forwarded ones first,
+    /// then the module's own.
+    pub(super) fn member_keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
+        let order = &self.order;
+        let keys = order.keys[kind as usize].get_or_init(|| {
+            let own = order.own.of(kind).iter().filter(|n| !is_private_member(n));
+            let own = MemberKeys::flat(own.map(|n| normalize_var_name(n).into_owned()).collect());
+            let mut maps: Vec<_> = order.forwards.iter().map(|f| f.keys(kind)).collect();
+            maps.retain(|m| !m.entries.is_empty());
+            if maps.is_empty() {
+                return own;
+            }
+            maps.push(own);
+            MemberKeys::merge(&maps)
+        });
+        Rc::clone(keys)
+    }
+
+    /// The names `meta.module-*` lists: [`Self::member_keys`], checked against
+    /// the member table, which is the authority on what exists.
+    pub(super) fn listed_members(&self, kind: MemberKind) -> Vec<String> {
+        fn canonical<T>(table: &RefCell<HashMap<String, T>>) -> FxHashSet<String> {
+            let table = table.borrow();
+            let public = table.keys().filter(|n| !is_private_member(n));
+            public.map(|n| normalize_var_name(n).into_owned()).collect()
+        }
+        let mut left = match kind {
+            MemberKind::Variable => canonical(&self.vars),
+            MemberKind::Function => canonical(&self.functions),
+            MemberKind::Mixin => canonical(&self.mixins),
+        };
+        let keys = self.member_keys(kind);
+        let mut names: Vec<String> = keys.names().filter_map(|n| left.take(n)).collect();
+        // A variable can still appear after the module has loaded: one of its
+        // mixins may `@import` a file that writes a new `!global`. Those have
+        // no recorded place, so they go last, in an order that is at least
+        // the same on every run.
+        let mut late: Vec<String> = left.into_iter().collect();
+        late.sort();
+        names.extend(late);
+        names
+    }
+}
+
+impl<'a> Evaluator<'a> {
+    /// Create the null slots of a stylesheet's nested `!global` declarations,
+    /// and return their names for [`Self::settle_global_slots`].
+    pub(super) fn create_global_slots(&mut self, stmts: &[Stmt]) -> Vec<String> {
+        let mut slots: Vec<String> = Vec::new();
+        collect_global_var_decls(stmts, &mut slots);
+        if let Some(global) = self.scopes.first() {
+            let mut vars = global.borrow_mut();
+            let mut recorder = self
+                .member_order
+                .as_mut()
+                .filter(|r| Rc::ptr_eq(&r.scope, global));
+            for name in &slots {
+                if !vars.contains_key(name) {
+                    vars.insert(name.clone(), Value::Null);
+                    if let Some(recorder) = &mut recorder {
+                        recorder.unset.push(name.clone());
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    /// The stylesheet that created `slots` has ended: those still unassigned
+    /// are declared here, as null.
+    pub(super) fn settle_global_slots(&mut self, slots: Vec<String>) {
+        let Some(recorder) = &mut self.member_order else {
+            return;
+        };
+        for name in slots {
+            if let Some(at) = recorder.unset.iter().position(|n| *n == name) {
+                recorder.unset.remove(at);
+                recorder.names.vars.push(&name);
+            }
+        }
+    }
+
+    /// A variable was assigned in the outermost scope; `new` when it had no
+    /// entry there.
+    pub(super) fn record_global_variable(&mut self, name: &str, new: bool) {
+        let Some(recorder) = &mut self.member_order else {
+            return;
+        };
+        if !new && recorder.unset.is_empty() {
+            return;
+        }
+        if !self
+            .scopes
+            .first()
+            .is_some_and(|s| Rc::ptr_eq(s, &recorder.scope))
+        {
+            return;
+        }
+        if let Some(at) = recorder.unset.iter().position(|n| n == name) {
+            recorder.unset.remove(at);
+        } else if !new {
+            return;
+        }
+        recorder.names.vars.push(name);
+    }
+
+    /// A function or mixin was defined in the innermost frame.
+    pub(super) fn record_callable(&mut self, kind: MemberKind, name: &str, new: bool) {
+        if self.scopes.len() != 1 {
+            return;
+        }
+        let Some(recorder) = &mut self.member_order else {
+            return;
+        };
+        let names = recorder.names.of_mut(kind);
+        // One already in the table may have come from an `@import`ed
+        // `@forward`, in which case this is the module's first own definition.
+        if new || !names.iter().any(|n| n == name) {
+            names.push(name);
+        }
+    }
+
+    /// A top-level `@import` brought in a file with these `@forward`s: they
+    /// become the importing module's own forwards, and take their names over
+    /// from everything declared or forwarded before (dart `importForwards`).
+    pub(super) fn import_forward_views(&mut self, views: Vec<ForwardView>) {
+        let Some(recorder) = &mut self.member_order else {
+            return;
+        };
+        if views.is_empty() {
+            return;
+        }
+        let taken = KINDS.map(|kind| {
+            let keys: Vec<_> = views.iter().map(|v| v.keys(kind)).collect();
+            let names = keys.iter().flat_map(|k| k.names().map(str::to_string));
+            names.collect::<FxHashSet<String>>()
+        });
+        for kind in KINDS {
+            recorder.names.of_mut(kind).remove_all(&taken[kind as usize]);
+        }
+        // A forward that loses a name moves behind the ones that do not.
+        let mut kept = Vec::new();
+        let mut moved = Vec::new();
+        for mut view in std::mem::take(&mut self.forwarded.views) {
+            let mut loses = false;
+            for kind in KINDS {
+                let keys = view.keys(kind);
+                let lost = keys.names().filter(|n| taken[kind as usize].contains(*n));
+                let lost: Vec<String> = lost.map(str::to_string).collect();
+                loses |= !lost.is_empty();
+                view.shadowed.of_mut(kind).extend(lost);
+            }
+            if loses {
+                moved.push(view);
+            } else {
+                kept.push(view);
+            }
+        }
+        kept.extend(moved);
+        kept.extend(views);
+        self.forwarded.views = kept;
+    }
+}

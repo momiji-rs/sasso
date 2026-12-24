@@ -11,6 +11,14 @@ Conformance is tracked separately as a ratchet against the official
 
 ## [Unreleased]
 
+### Fixed
+
+- `meta.module-variables()`, `meta.module-functions()` and
+  `meta.module-mixins()` list a user module's members in the order dart-sass
+  does, by declaration and with forwarded members first, instead of sorted by
+  name. A stylesheet that loops over a module to emit custom properties now
+  emits them in the same order as dart-sass (`#209`).
+
 ## [0.23.3] - 2026-12-17
 
 ### Fixed

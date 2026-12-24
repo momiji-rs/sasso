@@ -231,20 +231,22 @@ impl<'a> Evaluator<'a> {
     /// AST keeps the original spelling for plain-CSS fallback and messages).
     pub(super) fn define_function(&mut self, name: &str, c: Rc<UserCallable>) {
         if let Some(frame) = self.functions.last_mut() {
-            frame
-                .get_or_insert_with(new_fn_scope)
-                .borrow_mut()
-                .insert(normalize_arg_name(name).into_owned(), c);
+            let name = normalize_arg_name(name);
+            let mut frame = frame.get_or_insert_with(new_fn_scope).borrow_mut();
+            let new = frame.insert(name.clone().into_owned(), c).is_none();
+            drop(frame);
+            self.record_callable(MemberKind::Function, &name, new);
         }
     }
 
     /// Define a user `@mixin` in the innermost frame (dart `visitMixinRule`).
     pub(super) fn define_mixin(&mut self, name: &str, c: Rc<UserCallable>) {
         if let Some(frame) = self.mixins.last_mut() {
-            frame
-                .get_or_insert_with(new_fn_scope)
-                .borrow_mut()
-                .insert(normalize_arg_name(name).into_owned(), c);
+            let name = normalize_arg_name(name);
+            let mut frame = frame.get_or_insert_with(new_fn_scope).borrow_mut();
+            let new = frame.insert(name.clone().into_owned(), c).is_none();
+            drop(frame);
+            self.record_callable(MemberKind::Mixin, &name, new);
         }
     }
 
@@ -316,7 +318,10 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some(scope) = self.scopes.last() {
-            scope.borrow_mut().insert(name.to_owned(), val);
+            let new = scope.borrow_mut().insert(name.to_owned(), val).is_none();
+            if self.scopes.len() == 1 {
+                self.record_global_variable(name, new);
+            }
         }
         if let Some(frame) = self.var_spans.last() {
             frame.borrow_mut().insert(name.to_owned(), span);
@@ -407,7 +412,8 @@ impl<'a> Evaluator<'a> {
         }
         if v.is_global {
             if let Some(g) = self.scopes.first_mut() {
-                g.borrow_mut().insert(v.name.clone(), val);
+                let new = g.borrow_mut().insert(v.name.clone(), val).is_none();
+                self.record_global_variable(&v.name, new);
             }
             if let Some(g) = self.var_spans.first_mut() {
                 g.borrow_mut().insert(v.name.clone(), span);

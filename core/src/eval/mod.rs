@@ -34,6 +34,7 @@ mod binop;
 mod calc;
 mod control_flow;
 mod expr;
+mod member_order;
 mod meta;
 mod modules;
 mod plain_css;
@@ -41,6 +42,7 @@ mod scope;
 
 use binop::*;
 use expr::InterpBounds;
+use member_order::{ForwardView, ModuleOrder, OrderRecorder};
 // `eval_div` is part of the crate-internal surface (`crate::eval::eval_div`,
 // called from `builtins::math`); re-export it so that path still resolves.
 pub(crate) use binop::eval_div;
@@ -1399,6 +1401,9 @@ pub(crate) struct Evaluator<'a> {
     /// Members re-exported from the module currently being evaluated, collected
     /// from its `@forward` rules. Empty when not evaluating a module.
     forwarded: Forwarded,
+    /// What the module currently being evaluated has declared so far, in order.
+    /// `None` in the entry stylesheet, whose members nothing can list.
+    member_order: Option<OrderRecorder>,
     /// Configuration (`@use/@forward ... with`) supplied for the module
     /// currently being evaluated, consumed by its `!default` declarations.
     /// Maps variable name -> (value, is_default_override).
@@ -1528,6 +1533,8 @@ struct Module {
     /// Built-in `sass:*` modules re-exported via `@forward`. A `ns.member` that
     /// misses every captured member is retried against these.
     forwarded_builtins: Vec<ForwardedBuiltin>,
+    /// The order `meta.module-*` lists the members in.
+    order: ModuleOrder,
     /// For members re-exported via `@forward`, the module they actually live
     /// in (the variable entry also carries the ORIGINAL name): reads, writes
     /// and calls route there so the defining module's environment is live.
@@ -1819,6 +1826,8 @@ struct Forwarded {
     mixin_origins: HashMap<String, Rc<Module>>,
     /// Built-in `sass:*` modules re-exported via `@forward "sass:x"`.
     builtins: Vec<ForwardedBuiltin>,
+    /// Every `@forward` of a user module, for the order its members list in.
+    views: Vec<ForwardView>,
 }
 
 /// A built-in module re-exported via `@forward "sass:x" [as p-*] [show|hide ...]`,
@@ -2064,6 +2073,7 @@ impl<'a> Evaluator<'a> {
             star_user_modules: Rc::default(),
             module_cache: Rc::new(RefCell::new(HashMap::default())),
             forwarded: Forwarded::default(),
+            member_order: None,
             pending_config: HashMap::default(),
             pending_config_id: 0,
             config_id_counter: std::cell::Cell::new(0),
@@ -4464,16 +4474,7 @@ impl<'a> Evaluator<'a> {
                             // imported sheet register null slots in the
                             // importing module too (dart-sass: members are
                             // statically visible).
-                            {
-                                let mut slots: Vec<String> = Vec::new();
-                                collect_global_var_decls(&sheet.stmts, &mut slots);
-                                if let Some(g) = self.scopes.first() {
-                                    let mut g = g.borrow_mut();
-                                    for name in slots {
-                                        g.entry(name).or_insert(Value::Null);
-                                    }
-                                }
-                            }
+                            let slots = self.create_global_slots(&sheet.stmts);
                             // The imported file's own `@forward`s expose members
                             // as if defined in the importer; collect them
                             // separately, then merge into the current scope.
@@ -4563,6 +4564,7 @@ impl<'a> Evaluator<'a> {
                             self.star_user_modules = saved_star_user;
                             self.loading.pop();
                             result?;
+                            self.settle_global_slots(slots);
                             // A `@forward`ed member from the imported file becomes
                             // an ordinary member of the importing scope: dart's
                             // @import is textual inclusion, so each forwarded
@@ -4615,6 +4617,7 @@ impl<'a> Evaluator<'a> {
                                         g.insert(k, val);
                                     }
                                 }
+                                self.import_forward_views(imported_fwd.views);
                             } else {
                                 // A nested `@import`'s forwarded variables join
                                 // the enclosing rule's scope (so a following

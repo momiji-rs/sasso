@@ -3349,6 +3349,94 @@ fn a_callable_value_is_named_by_its_declaration() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `meta.module-*` lists a user module's members in dart's order, which is not
+/// alphabetical (#209). Every expected list is the pinned dart-sass 1.104.1's,
+/// measured on 2026-12-24.
+#[test]
+fn module_members_list_in_declaration_order() {
+    // The same names as a variable, a function and a mixin, in this order.
+    fn declare(names: &[&str]) -> String {
+        let one = |n: &&str| format!("${n}: 1;\n@function {n}() {{@return 1}}\n@mixin {n} {{a: b}}\n");
+        names.iter().map(one).collect()
+    }
+    let dir = std::env::temp_dir().join(format!("sasso_member_order_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let write = |name: &str, text: String| std::fs::write(dir.join(format!("_{name}.scss")), text).unwrap();
+    write("in1", declare(&["zzz", "mmm", "aaa"]));
+    write("in2", declare(&["yy", "mmm", "bb"]));
+    write("mid", format!("@forward \"in1\";\n{}", declare(&["zzz", "bbb"])));
+    write("fwd1", "@forward \"in1\";\n".to_string());
+    write("fwd2", "@forward \"in2\";\n".to_string());
+    write(
+        "slots",
+        "$zp: 1;\n@if false {$gg: 1 !global}\n$ap: 1;\n".to_string(),
+    );
+
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let keys = |kind: &str, module: String| {
+        write("o", module);
+        let entry = format!(
+            "@use \"sass:map\";\n@use \"sass:meta\";\n@use \"o\";\n\
+             a {{b: map.keys(meta.module-{kind}(\"o\"))}}\n"
+        );
+        let css = compile(&entry, &Options::default().with_importer(&imp)).expect("compile");
+        let list = css
+            .strip_prefix("a {\n  b: ")
+            .and_then(|c| c.strip_suffix(";\n}"));
+        list.expect("one declaration").replace('"', "")
+    };
+
+    // The same answer for all three kinds.
+    for (rules, own, expected) in [
+        ("", &["zeta", "alpha", "mid", "zeta"][..], "zeta, alpha, mid"),
+        // Forwarded members come first, each module's in its own order.
+        ("@forward \"in1\";", &["z", "a"], "zzz, mmm, aaa, z, a"),
+        ("@forward \"in1\" as p_*;", &["b"], "p-zzz, p-mmm, p-aaa, b"),
+        // `hide` filters; `show` lists in the clause's order.
+        ("@forward \"in1\" hide mmm, $mmm;", &["b"], "zzz, aaa, b"),
+        (
+            "@forward \"in1\" show mmm, $mmm, zzz, $zzz, aaa, $aaa;",
+            &["b"],
+            "mmm, zzz, aaa, b",
+        ),
+        // A redeclared member keeps the forwarded position...
+        ("@forward \"in1\";", &["mmm", "b"], "zzz, mmm, aaa, b"),
+        // ...until the module that did it is forwarded in turn: dart regroups
+        // the keys by the module each is read from, unless a prefix or a
+        // filter is in the way.
+        ("@forward \"mid\";", &["c"], "zzz, bbb, mmm, aaa, c"),
+        (
+            "@forward \"mid\" as q-*;",
+            &["c"],
+            "q-zzz, q-mmm, q-aaa, q-bbb, c",
+        ),
+        // An `@import`ed forward is a forward, and takes over earlier names.
+        ("@import \"fwd1\", \"fwd2\";", &["a"], "zzz, aaa, yy, mmm, bb, a"),
+    ] {
+        for kind in ["variables", "functions", "mixins"] {
+            let module = format!("{rules}\n{}", declare(own));
+            assert_eq!(keys(kind, module), expected, "{kind}: {rules} {own:?}");
+        }
+    }
+
+    // A nested `!global` is declared when it is assigned, or as null at the end
+    // of the file that mentions it.
+    for (module, expected) in [
+        ("$z: 1; @if false {$g: 1 !global} $b: 1;", "z, b, g"),
+        (
+            "$z: 1; @mixin m {$g: 1 !global} $b: 1; @include m; $a: 1;",
+            "z, b, g, a",
+        ),
+        (
+            "$z: 1; @if false {$h: 1 !global} @import \"slots\"; $a: 1;",
+            "z, zp, ap, gg, a, h",
+        ),
+    ] {
+        assert_eq!(keys("variables", module.to_string()), expected, "{module}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every style rule is an `@extend` target, whether or not it emits anything
 /// (#286): dart registers a rule's selector before it knows the rule is empty.
 /// A keyframe stop is not a style rule. Measured against dart-sass 1.105.1 on
