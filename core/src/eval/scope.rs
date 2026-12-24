@@ -364,21 +364,8 @@ impl<'a> Evaluator<'a> {
         // expression). Evaluating it would surface errors from an expression
         // that is never actually used, e.g. Bootstrap's
         // `$x: 1rem + .5em !default` after `$x` was already set to a `rem`.
-        if v.is_default {
-            if let Some(existing) = self.lookup(&v.name) {
-                if !matches!(existing, Value::Null) {
-                    return Ok(());
-                }
-            } else {
-                if let Some(variable) = self
-                    .star_variable(&v.name, v.span.0)
-                    .map_err(|e| e.with_length(v.span.1))?
-                {
-                    if !matches!(variable.value(&v.name, v.span.0)?, Value::Null) {
-                        return Ok(());
-                    }
-                }
-            }
+        if v.is_default && self.default_is_set(v)? {
+            return Ok(());
         }
         let val = self.eval_expr(&v.value)?;
         // dart `visitVariableDeclaration` stores `_expressionNode(node
@@ -389,6 +376,23 @@ impl<'a> Evaluator<'a> {
         // evaluation order.
         let span = self.expression_node(&v.value, v.value_pos);
         self.set_declared_variable(v, val, span)
+    }
+
+    /// A guarded declaration only skips a visible, non-null value. A local
+    /// null also shadows any starred variable of the same name.
+    pub(super) fn default_is_set(&self, v: &VarDecl) -> Result<bool, Error> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(value) = scope.borrow().get(&v.name) {
+                return Ok(!matches!(value, Value::Null));
+            }
+        }
+        let Some(variable) = self
+            .star_variable(&v.name, v.span.0)
+            .map_err(|e| e.with_length(v.span.1))?
+        else {
+            return Ok(false);
+        };
+        Ok(!matches!(variable.value(&v.name, v.span.0)?, Value::Null))
     }
 
     /// Store an evaluated declaration or a configured default. Both resolve

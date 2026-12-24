@@ -359,15 +359,16 @@ impl<'a> Evaluator<'a> {
         for stmt in stmts {
             let body: &[Stmt] = match stmt {
                 Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => {
-                    // A rule-scoped import settles in the current scope.
-                    // Only an executed !global assignment targets the root.
-                    if self
-                        .scopes
-                        .iter()
-                        .rev()
-                        .any(|scope| scope.borrow().contains_key(&v.name))
-                        || self.star_variable(&v.name, v.span.0)?.is_some()
-                    {
+                    // A top-level null already has its slot and owner.
+                    // Within a rule, a null outer binding permits a local
+                    // declaration just as it does for an explicit !default.
+                    if self.scopes.len() == 1 {
+                        if self.scopes[0].borrow().contains_key(&v.name)
+                            || self.star_variable(&v.name, v.span.0)?.is_some()
+                        {
+                            continue;
+                        }
+                    } else if self.default_is_set(v)? {
                         continue;
                     }
                     self.assign(&v.name, Value::Null, VarSpan::default());
