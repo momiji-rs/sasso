@@ -3375,6 +3375,86 @@ fn a_callable_value_is_named_by_its_declaration() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Dart Sass 1.104.1 (2026-12-24). List twice to exercise cached keys with live values.
+fn module_globals(module: &str, action: &str) -> Result<String, sasso::Error> {
+    let importer = MemImporter(HashMap::from([
+        ("o".into(), format!("@use 'sass:meta'; {module}")),
+        ("dep".into(), "$b: 9;".into()),
+        ("extra".into(), "@mixin t { $y: 1 !global; } $p: 3;".into()),
+    ]));
+    let entry = format!(
+        "@use 'sass:meta'; @use 'o'; {action} .after {{ v: meta.inspect(meta.module-variables('o')); }}"
+    );
+    compile(&entry, &Options::default().with_importer(&importer))
+}
+
+#[test]
+fn module_globals_keep_their_positions_after_a_callable_runs() {
+    for (definition, call) in [
+        ("@mixin m { $b: 2 !global; }", "@include o.m;"),
+        ("@function m() { $b: 2 !global; @return 1; }", "$x: o.m();"),
+    ] {
+        let module = format!("$a: 1; {definition} @if false {{ $c: 3 !global; }}");
+        let action = format!(".before {{ v: meta.inspect(meta.module-variables('o')); }} {call}");
+        assert_eq!(
+            module_globals(&module, &action).unwrap(),
+            ".before {\n  v: (\"a\": 1, \"b\": null, \"c\": null);\n}\n\n.after {\n  v: (\"a\": 1, \"b\": 2, \"c\": null);\n}",
+            "{definition}"
+        );
+    }
+}
+
+#[test]
+fn module_globals_become_visible_on_assignment_or_at_sheet_end() {
+    for (module, expected) in [
+        (
+            "@mixin m { $b: 2 !global; } $seen: meta.global-variable-exists('b'); @if true { $b: 3 } $a: 1;",
+            ".after {\n  v: (\"seen\": false, \"a\": 1, \"b\": null);\n}",
+        ),
+        (
+            "@mixin m { $b: 2 !global; } $b: 3 !default; $a: 1;",
+            ".after {\n  v: (\"b\": 3, \"a\": 1);\n}",
+        ),
+        (
+            "@mixin m { @if false { @content } } @include m { $x: 1 !global; } $z: 4;",
+            ".after {\n  v: (\"z\": 4, \"x\": null);\n}",
+        ),
+        (
+            "$z: 1; @import 'extra'; $a: 4;",
+            ".after {\n  v: (\"z\": 1, \"p\": 3, \"y\": null, \"a\": 4);\n}",
+        ),
+    ] {
+        assert_eq!(module_globals(module, "").unwrap(), expected, "{module}");
+    }
+    let err = module_globals("@mixin m { $b: 2 !global; } $x: $b;", "").unwrap_err();
+    assert_eq!(err.message, "Undefined variable.");
+}
+
+#[test]
+fn module_globals_do_not_shadow_a_starred_variable() {
+    for (declaration, expected) in [
+        (
+            "$b: 2 !global;",
+            ".after {\n  v: (\"z\": 1, \"a\": 3);\n  d: 2;\n}",
+        ),
+        (
+            "@if false { $b: 2 !global; }",
+            ".after {\n  v: (\"z\": 1, \"a\": 3);\n  d: 9;\n}",
+        ),
+    ] {
+        let importer = MemImporter(HashMap::from([
+            ("dep".into(), "$b: 9;".into()),
+            (
+                "o".into(),
+                format!("@use 'dep' as *; $z: 1; {declaration} $a: 3;"),
+            ),
+        ]));
+        let entry = "@use 'sass:meta'; @use 'o'; @use 'dep'; .after { v: meta.inspect(meta.module-variables('o')); d: dep.$b; }";
+        let css = compile(entry, &Options::default().with_importer(&importer)).unwrap();
+        assert_eq!(css, expected, "{declaration}");
+    }
+}
+
 /// `meta.module-*` lists a user module's members in dart's order, which is not
 /// alphabetical (#209). Every expected list is the pinned dart-sass 1.104.1's,
 /// measured on 2026-12-24.
