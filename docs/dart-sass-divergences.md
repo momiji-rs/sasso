@@ -257,6 +257,19 @@ Everything after aligning those comment bytes matches the Dart Sass 1.104.1
 CLI. Expanded CSS matches on both entries. Measured on 2026-12-11.
 [Framework entries and CSS hashes](../bench/releases/0.22.3/frameworks.md)
 
+### 1.10 Line breaks in at-rules, custom properties and preserved comments
+
+Measured on 2026-12-24 with Dart Sass 1.104.1 and the sasso CLI using
+`--embed-source-map`. Inputs use `\n` for a newline. Each case also differed
+on master (`0a3e8d2`) before the USWDS fix.
+
+| Style and input | Dart Sass | sasso |
+|---|---|---|
+| Compressed `@foo a\nb;` | Emits `@foo a\nb` with mappings `AAAA;AAAA` | Same CSS with mappings `AAAA` |
+| Expanded `@foo a\n\nb;` | Collapses the two line breaks to one | Keeps both line breaks |
+| Expanded `.x {\n  --v:\n    1px\n \n    2px;\n}` | Leaves an empty line between the values | Joins the space to the indentation before `2px` |
+| Compressed `/*!a\n \n*/` | Removes the space and emits mappings `AAAA;;AAAA` | Keeps the space and emits mappings `AAAA;AAAA;AAAA` |
+
 ## 2. Values and built-in semantics
 
 A wrong value, or a missing error, rather than a wrong message.
