@@ -271,19 +271,14 @@ impl SmCollector {
         let mut added = false;
         for (i, b) in body[from..].bytes().enumerate() {
             if b == b'\n' {
-                // dart's `_writeLine` drops an entry that sits where its line
-                // ends; inside a span that is the continuation entry of an
-                // empty line (a blank line of a multi-line comment).
-                if added
-                    && self
-                        .entries
-                        .last()
-                        .is_some_and(|entry| entry.byte_off as usize == from + i)
-                {
-                    self.entries.pop();
+                // Dart Sass 1.104.1 drops a mapping at the end of an empty
+                // line. The whole span is available, so skip it up front.
+                let next = from + i + 1;
+                if body.as_bytes().get(next) == Some(&b'\n') {
+                    continue;
                 }
                 self.entries.push(RawEntry {
-                    byte_off: (from + i + 1) as u32,
+                    byte_off: next as u32,
                     ..last
                 });
                 added = true;
