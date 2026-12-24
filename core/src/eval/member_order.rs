@@ -114,6 +114,9 @@ impl OrderRecorder {
 /// One `@forward`, as the member listing sees it.
 pub(super) struct ForwardView {
     module: Rc<Module>,
+    /// Capture the live variable view at forward time, even if the first
+    /// listing happens after another call has extended the source module.
+    late_count: usize,
     /// Canonical, like every name here.
     prefix: Option<String>,
     show: Option<MemberNames>,
@@ -146,8 +149,10 @@ impl ForwardView {
         show: Option<&[ForwardMember]>,
         hide: Option<&[ForwardMember]>,
     ) -> Self {
+        let late_count = module.order.late_vars.borrow().len();
         ForwardView {
             module,
+            late_count,
             prefix: prefix.map(|p| normalize_var_name(p).into_owned()),
             show: show.map(clause_names),
             hide: hide.map(clause_names).unwrap_or_default(),
@@ -160,6 +165,14 @@ impl ForwardView {
     }
 
     fn filter_keys(&self, kind: MemberKind, mut keys: Rc<MemberKeys>) -> Rc<MemberKeys> {
+        if matches!(kind, MemberKind::Variable) && self.late_count != 0 && keys.parts.is_empty() {
+            let late = self.module.order.late_vars.borrow();
+            let names = keys
+                .names()
+                .map(str::to_owned)
+                .chain(late[..self.late_count].iter().cloned());
+            keys = MemberKeys::flat(names.collect());
+        }
         if let Some(prefix) = &self.prefix {
             keys = MemberKeys::flat(keys.names().map(|n| format!("{prefix}{n}")).collect());
         }
@@ -258,11 +271,11 @@ impl MemberKeys {
     }
 }
 
-/// A module's recorded order and the listings computed from it. Neither changes
-/// once the module has loaded, so each listing is computed at most once; that
-/// also keeps a deep diamond of `@forward`s linear.
+/// Cache each module's load-time order once per kind. A live variable map
+/// also reads the append-only list of later declarations on each listing.
 pub(super) struct ModuleOrder {
     own: PerKind<DeclaredNames>,
+    late_vars: RefCell<Vec<String>>,
     forwards: Vec<ForwardView>,
     keys: [std::cell::OnceCell<Rc<MemberKeys>>; 3],
 }
@@ -271,6 +284,7 @@ impl ModuleOrder {
     pub(super) fn new(own: PerKind<DeclaredNames>, forwards: Vec<ForwardView>) -> Self {
         ModuleOrder {
             own,
+            late_vars: RefCell::default(),
             forwards,
             keys: Default::default(),
         }
@@ -340,11 +354,11 @@ impl Module {
         };
         let keys = self.member_keys(kind);
         let mut names: Vec<String> = keys.names().filter_map(|n| left.take(n)).collect();
-        // Callable globals already have positions at sheet end. Preserve
-        // any untracked public keys defensively in a deterministic order.
-        let mut late: Vec<String> = left.into_iter().collect();
-        late.sort();
-        names.extend(late);
+        // Dart Sass 1.104.1 (2026-12-24): PublicMemberMapView is live.
+        // MergedMapView fixes its keys when the module finishes loading.
+        if matches!(kind, MemberKind::Variable) && keys.parts.is_empty() && !left.is_empty() {
+            names.extend(self.order.late_vars.borrow().iter().filter_map(|n| left.take(n)));
+        }
         names
     }
 }
@@ -401,7 +415,7 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// Record only first assignments in the module currently being loaded.
+    /// Record the first insertion in the owner of the active lexical scope.
     pub(super) fn record_global_variable(&mut self, name: &str, new: bool) {
         if !new {
             return;
@@ -409,6 +423,20 @@ impl<'a> Evaluator<'a> {
         if let Some(recorder) = &mut self.member_order {
             if Rc::ptr_eq(&self.scopes[0], &recorder.scope) {
                 recorder.names.vars.push(name);
+                return;
+            }
+        }
+        // An escaped callable from a nested import can introduce a name
+        // after its module has finished evaluating. Only this rare path
+        // needs to find the retained module by its captured global frame.
+        if self.scopes.len() > 1 && !is_private_member(name) {
+            let cache = self.module_cache.borrow();
+            if let Some(module) = cache.values().find(|m| Rc::ptr_eq(&m.vars, &self.scopes[0])) {
+                module
+                    .order
+                    .late_vars
+                    .borrow_mut()
+                    .push(normalize_var_name(name).into_owned());
             }
         }
     }
