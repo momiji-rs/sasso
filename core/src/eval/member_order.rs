@@ -149,7 +149,10 @@ impl ForwardView {
     }
 
     fn keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
-        let mut keys = self.module.member_keys(kind);
+        self.filter_keys(kind, self.module.member_keys(kind))
+    }
+
+    fn filter_keys(&self, kind: MemberKind, mut keys: Rc<MemberKeys>) -> Rc<MemberKeys> {
         if let Some(prefix) = &self.prefix {
             keys = MemberKeys::flat(keys.names().map(|n| format!("{prefix}{n}")).collect());
         }
@@ -254,25 +257,54 @@ impl ModuleOrder {
             keys: Default::default(),
         }
     }
+
+    fn merge_keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
+        let own = self.own.of(kind).iter().filter(|n| !is_private_member(n));
+        let own = MemberKeys::flat(own.map(|n| normalize_var_name(n).into_owned()).collect());
+        let mut maps = Vec::new();
+        for view in &self.forwards {
+            let keys = view.module.order.keys[kind as usize]
+                .get()
+                .expect("forward visited first");
+            let keys = view.filter_keys(kind, Rc::clone(keys));
+            if !keys.entries.is_empty() {
+                maps.push(keys);
+            }
+        }
+        if maps.is_empty() {
+            return own;
+        }
+        maps.push(own);
+        MemberKeys::merge(&maps)
+    }
 }
 
 impl Module {
     /// The public members of one kind, in dart's order: forwarded ones first,
     /// then the module's own.
-    pub(super) fn member_keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
-        let order = &self.order;
-        let keys = order.keys[kind as usize].get_or_init(|| {
-            let own = order.own.of(kind).iter().filter(|n| !is_private_member(n));
-            let own = MemberKeys::flat(own.map(|n| normalize_var_name(n).into_owned()).collect());
-            let mut maps: Vec<_> = order.forwards.iter().map(|f| f.keys(kind)).collect();
-            maps.retain(|m| !m.entries.is_empty());
-            if maps.is_empty() {
-                return own;
+    fn member_keys(&self, kind: MemberKind) -> Rc<MemberKeys> {
+        let index = kind as usize;
+        if let Some(keys) = self.order.keys[index].get() {
+            return Rc::clone(keys);
+        }
+
+        // A chain can be loaded one module at a time, so its depth isn't
+        // bounded by the loader's stack guard. Fill caches in postorder on
+        // an explicit stack. The loader already rejects module cycles.
+        let mut pending = vec![(&self.order, false)];
+        while let Some((order, expanded)) = pending.pop() {
+            let cache = &order.keys[index];
+            if cache.get().is_some() {
+                continue;
             }
-            maps.push(own);
-            MemberKeys::merge(&maps)
-        });
-        Rc::clone(keys)
+            if !expanded && !order.forwards.is_empty() {
+                pending.push((order, true));
+                pending.extend(order.forwards.iter().map(|view| (&view.module.order, false)));
+                continue;
+            }
+            cache.get_or_init(|| order.merge_keys(kind));
+        }
+        Rc::clone(self.order.keys[index].get().expect("root visited last"))
     }
 
     /// The names `meta.module-*` lists: [`Self::member_keys`], checked against

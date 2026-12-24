@@ -3455,6 +3455,28 @@ fn module_globals_do_not_shadow_a_starred_variable() {
     }
 }
 
+/// Load bottom-up so only the first listing traverses the entire chain.
+/// Dart Sass 1.104.1, 2026-12-24.
+#[test]
+fn module_members_walk_deep_forwards_and_reuse_intermediate_keys() {
+    let mut files = HashMap::new();
+    let mut entry = String::from("@use 'sass:map'; @use 'sass:meta'; @use 'm0';\n");
+    files.insert(
+        "m0".into(),
+        "@function z(){@return 1} @function a(){@return 2}".into(),
+    );
+    for i in 1..=256 {
+        files.insert(format!("m{i}"), format!("@forward 'm{}';", i - 1));
+        entry.push_str(&format!("@use 'm{i}';\n"));
+    }
+    entry.push_str(
+        "a { f: map.keys(meta.module-functions('m256')); again: map.keys(meta.module-functions('m128')); }",
+    );
+    let importer = MemImporter(files);
+    let css = compile(&entry, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(css, "a {\n  f: \"z\", \"a\";\n  again: \"z\", \"a\";\n}");
+}
+
 /// `meta.module-*` lists a user module's members in dart's order, which is not
 /// alphabetical (#209). Every expected list is the pinned dart-sass 1.104.1's,
 /// measured on 2026-12-24.
