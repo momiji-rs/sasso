@@ -3477,6 +3477,33 @@ fn module_members_walk_deep_forwards_and_reuse_intermediate_keys() {
     assert_eq!(css, "a {\n  f: \"z\", \"a\";\n  again: \"z\", \"a\";\n}");
 }
 
+/// An imported forward can be redeclared twice without moving its first
+/// own position. The last definition supplies the value (Dart Sass 1.104.1, 2026-12-24).
+#[test]
+fn module_members_redeclared_after_an_import_keep_their_first_own_position() {
+    let importer = MemImporter(HashMap::from([
+        (
+            "dep".into(),
+            "@function z(){@return 1} @mixin z {a:b} @function a(){@return 2} @mixin a {c:d}".into(),
+        ),
+        ("f".into(), "@forward 'dep';".into()),
+        (
+            "mid".into(),
+            "@import 'f'; @function z(){@return 3} @function b(){@return 4} @function z(){@return 5}
+                        @mixin z{a:e} @mixin c{a:f} @mixin z{a:g}"
+                .into(),
+        ),
+        ("o".into(), "@forward 'mid';".into()),
+    ]));
+    let entry = "@use 'sass:meta'; @use 'sass:map'; @use 'o';
+        a { f:map.keys(meta.module-functions('o')); m:map.keys(meta.module-mixins('o')); v:o.z(); @include o.z; }";
+    let css = compile(entry, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(
+        css,
+        "a {\n  f: \"z\", \"b\", \"a\";\n  m: \"z\", \"c\", \"a\";\n  v: 5;\n  a: g;\n}"
+    );
+}
+
 /// `meta.module-*` lists a user module's members in dart's order, which is not
 /// alphabetical (#209). Every expected list is the pinned dart-sass 1.104.1's,
 /// measured on 2026-12-24.
