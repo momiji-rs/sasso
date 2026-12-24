@@ -220,10 +220,18 @@ impl MemberKeys {
         let mut entries: Vec<(String, usize)> = Vec::new();
         let mut parts: Vec<Vec<String>> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::default();
-        let mut add = |part: Vec<String>| {
+        // Dart replays one part per key. Its first visit sets positions,
+        // its last visit decides ownership. Compare (map, last visit) so
+        // even interleaved owners need only one scan and copy per part.
+        let mut last_visits = Vec::new();
+        let mut add = |part: Vec<String>, last: (usize, usize)| {
+            last_visits.push(last);
             for name in &part {
                 if let Some(&at) = index.get(name) {
-                    entries[at].1 = parts.len();
+                    let owner = &mut entries[at].1;
+                    if last_visits[*owner] < last {
+                        *owner = parts.len();
+                    }
                 } else {
                     index.insert(name.clone(), entries.len());
                     entries.push((name.clone(), parts.len()));
@@ -231,15 +239,18 @@ impl MemberKeys {
             }
             parts.push(part);
         };
-        for map in maps {
+        for (i, map) in maps.iter().enumerate() {
             if map.parts.is_empty() {
-                add(map.names().map(str::to_string).collect());
+                add(map.names().map(str::to_string).collect(), (i, 0));
                 continue;
             }
-            let mut added = vec![false; map.parts.len()];
+            let mut last = vec![None; map.parts.len()];
+            for (visit, &(_, part)) in map.entries.iter().enumerate() {
+                last[part] = Some(visit);
+            }
             for &(_, part) in &map.entries {
-                if !std::mem::replace(&mut added[part], true) {
-                    add(map.parts[part].clone());
+                if let Some(visit) = last[part].take() {
+                    add(map.parts[part].clone(), (i, visit));
                 }
             }
         }
