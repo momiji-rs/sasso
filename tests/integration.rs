@@ -3436,7 +3436,8 @@ fn module_members_list_in_declaration_order() {
     }
 
     // Variable-only `@import`ed `@forward` shadows a direct `@forward` even
-    // when variables, functions and mixins do not share names.
+    // when variables, functions and mixins do not share names (guards against
+    // indexing by `MemberKind` discriminant in the wrong order).
     write("va", "$z: 1; $a: 2;\n".to_string());
     write("vb", "$z: 9; $b: 3;\n".to_string());
     write("fvb", "@forward \"vb\";\n".to_string());
@@ -3446,6 +3447,19 @@ fn module_members_list_in_declaration_order() {
             "@forward \"va\";\n@import \"fvb\";\n$own: 4;\n".to_string()
         ),
         "a, z, b, own"
+    );
+
+    // A module with `@use ... as *` writes `$a` through to `other`, not into
+    // its own scope, so forwarding it does not regroup `third`'s `$a`.
+    write("other", "$a: 1;\n".to_string());
+    write("third", "$a: 2; $c: 3;\n".to_string());
+    write(
+        "sm",
+        "@use \"other\" as *;\n@forward \"third\";\n$a: 10;\n$b: 20;\n".to_string(),
+    );
+    assert_eq!(
+        keys("variables", "@forward \"sm\";\n$d: 30;\n".to_string()),
+        "a, c, b, d"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -638,6 +638,15 @@ pub(crate) fn pause() -> Paused {
     Paused
 }
 
+/// Whether this thread is currently bumping allocations into a [`ScopedAlloc`]
+/// arena (installed as `#[global_allocator]`, inside a compile scope, and not
+/// paused). Lets callers avoid retaining parsed AST buffers when the default
+/// system allocator can free them immediately.
+pub(crate) fn is_bumping() -> bool {
+    TL.try_with(|tl| tl.depth.get() > 0 && tl.paused.get() == 0 && !tl.base.get().is_null())
+        .unwrap_or(false)
+}
+
 /// RAII token from [`pause`]: dropping it lifts one pause.
 #[must_use]
 pub(crate) struct Paused;

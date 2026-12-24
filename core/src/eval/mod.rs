@@ -42,19 +42,37 @@ mod scope;
 
 use binop::*;
 use expr::InterpBounds;
-use member_order::{ForwardView, ModuleOrder, OrderRecorder};
+use member_order::{ForwardView, ImportedForwards, ModuleOrder, OrderRecorder};
 // `eval_div` is part of the crate-internal surface (`crate::eval::eval_div`,
 // called from `builtins::math`); re-export it so that path still resolves.
 pub(crate) use binop::eval_div;
 
+/// Static facts collected about a parsed stylesheet during
+/// [`validate_and_analyze_declarations`] so the evaluator can skip redundant
+/// AST walks and skip per-declaration member-order recording on simple modules.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SheetFacts {
+    /// True when the sheet contains any unqualified `$var: ... !global`
+    /// declaration, meaning `create_global_slots` must run.
+    pub(super) has_global_slots: bool,
+    /// True when the sheet declares at least one public top-level member
+    /// (`$var`, `@function`, or `@mixin`).
+    pub(super) has_own_decls: bool,
+    /// True when a module's own member declaration order may differ from a
+    /// static top-level AST scan (any Sass `@import`, unqualified `!global`, or
+    /// `@use ... as *`).
+    pub(super) dynamic_member_order: bool,
+}
+
 /// One cached `@import` resolution: (resolved canonical key, syntax, parsed
-/// sheet, source text, the importer's `source_map_url`), shared across
-/// repeated imports within a single compile. The source rides along so
+/// sheet, static facts, source text, the importer's `source_map_url`), shared
+/// across repeated imports within a single compile. The source rides along so
 /// re-executions can swap it in as the current diagnostics/stamp context.
 type CachedImport = std::rc::Rc<(
     String,
     Syntax,
     crate::ast::Stylesheet,
+    SheetFacts,
     std::rc::Rc<str>,
     Option<String>,
 )>;
@@ -1401,9 +1419,9 @@ pub(crate) struct Evaluator<'a> {
     /// Members re-exported from the module currently being evaluated, collected
     /// from its `@forward` rules. Empty when not evaluating a module.
     forwarded: Forwarded,
-    /// What the module currently being evaluated has declared so far, in order.
-    /// `None` in the entry stylesheet, whose members nothing can list.
-    member_order: Option<OrderRecorder>,
+    /// What the dynamic module currently being evaluated has declared so far,
+    /// in order. `None` in the entry stylesheet and in static-order modules.
+    member_order: Option<Box<OrderRecorder>>,
     /// Configuration (`@use/@forward ... with`) supplied for the module
     /// currently being evaluated, consumed by its `!default` declarations.
     /// Maps variable name -> (value, is_default_override).
@@ -1828,6 +1846,8 @@ struct Forwarded {
     builtins: Vec<ForwardedBuiltin>,
     /// Every `@forward` of a user module, for the order its members list in.
     views: Vec<ForwardView>,
+    /// Top-level `@import`s of forwarding files, replayed lazily if listed.
+    imports: Vec<ImportedForwards>,
 }
 
 /// A built-in module re-exported via `@forward "sass:x" [as p-*] [show|hide ...]`,
@@ -4347,13 +4367,15 @@ impl<'a> Evaluator<'a> {
                                     // allowed here."); plain CSS has nothing
                                     // to validate.
                                     let parsed = parse_with_syntax(&src, syntax).and_then(|sheet| {
-                                        if !matches!(syntax, Syntax::Css) {
-                                            validate_declarations(&sheet)?;
-                                        }
-                                        Ok(sheet)
+                                        let facts = if !matches!(syntax, Syntax::Css) {
+                                            validate_and_analyze_declarations(&sheet)?
+                                        } else {
+                                            SheetFacts::default()
+                                        };
+                                        Ok((sheet, facts))
                                     });
-                                    let sheet = match parsed {
-                                        Ok(sheet) => sheet,
+                                    let (sheet, facts) = match parsed {
+                                        Ok(parsed) => parsed,
                                         Err(err) => {
                                             // A parse or validation error names
                                             // the IMPORTED file: render eagerly
@@ -4380,6 +4402,7 @@ impl<'a> Evaluator<'a> {
                                         resolved_key,
                                         syntax,
                                         sheet,
+                                        facts,
                                         std::rc::Rc::<str>::from(src.as_str()),
                                         source_map_url,
                                     ));
@@ -4392,7 +4415,7 @@ impl<'a> Evaluator<'a> {
                     };
                     match entry {
                         Some(entry) => {
-                            let (resolved_key, syntax, sheet) = (&entry.0, entry.1, &entry.2);
+                            let (resolved_key, syntax, sheet, facts) = (&entry.0, entry.1, &entry.2, entry.3);
                             // The diagnostic `@import` frame records the
                             // IMPORTING file at the URL token — push it before
                             // the context swap below rebinds current_url.
@@ -4410,12 +4433,12 @@ impl<'a> Evaluator<'a> {
                             if self.options.source_map && !resolved_key.is_empty() {
                                 self.file_texts
                                     .entry(resolved_key.to_string())
-                                    .or_insert_with(|| Rc::clone(&entry.3));
+                                    .or_insert_with(|| Rc::clone(&entry.4));
                                 // The importer's `source_map_url` names this
                                 // file in `sources[]` (dart's
                                 // `ImporterResult.sourceMapUrl`), for `@import`
                                 // as for `@use`.
-                                if let Some(smu) = &entry.4 {
+                                if let Some(smu) = &entry.5 {
                                     self.file_map_urls
                                         .entry(resolved_key.to_string())
                                         .or_insert_with(|| smu.clone());
@@ -4423,7 +4446,7 @@ impl<'a> Evaluator<'a> {
                             }
                             let saved_import_url = std::mem::replace(&mut self.current_url, import_diag);
                             let saved_import_source =
-                                std::mem::replace(&mut self.current_source, Rc::clone(&entry.3));
+                                std::mem::replace(&mut self.current_source, Rc::clone(&entry.4));
                             self.current_url_stamp = 0;
                             // Relative URLs inside the imported sheet resolve
                             // against ITS directory, and its canonical URL is
@@ -4474,7 +4497,11 @@ impl<'a> Evaluator<'a> {
                             // imported sheet register null slots in the
                             // importing module too (dart-sass: members are
                             // statically visible).
-                            let slots = self.create_global_slots(&sheet.stmts);
+                            let slots = if facts.has_global_slots {
+                                self.create_global_slots(&sheet.stmts)
+                            } else {
+                                Vec::new()
+                            };
                             // The imported file's own `@forward`s expose members
                             // as if defined in the importer; collect them
                             // separately, then merge into the current scope.
@@ -4575,11 +4602,15 @@ impl<'a> Evaluator<'a> {
                             if self.scopes.len() == 1 {
                                 for (k, f) in imported_fwd.functions {
                                     let rebound = self.recapture_callable(&f);
-                                    self.define_function(&k, rebound);
+                                    self.define_imported_forwarded_callable(
+                                        MemberKind::Function,
+                                        &k,
+                                        rebound,
+                                    );
                                 }
                                 for (k, m) in imported_fwd.mixins {
                                     let rebound = self.recapture_callable(&m);
-                                    self.define_mixin(&k, rebound);
+                                    self.define_imported_forwarded_callable(MemberKind::Mixin, &k, rebound);
                                 }
                                 if let Some(g) = self.scopes.first() {
                                     let mut g = g.borrow_mut();
@@ -4617,7 +4648,7 @@ impl<'a> Evaluator<'a> {
                                         g.insert(k, val);
                                     }
                                 }
-                                self.import_forward_views(imported_fwd.views);
+                                self.record_imported_forwards(imported_fwd.views, imported_fwd.imports);
                             } else {
                                 // A nested `@import`'s forwarded variables join
                                 // the enclosing rule's scope (so a following
@@ -4722,10 +4753,10 @@ fn expr_contains_calc_substitution(e: &Expr) -> bool {
 /// dart-sass registers slots for statically visible nested globals in rules
 /// and control flow). Top-level declarations register themselves on
 /// evaluation.
-fn collect_global_var_decls(stmts: &[Stmt], out: &mut Vec<String>) {
+fn collect_global_var_decls<'s>(stmts: &'s [Stmt], out: &mut Vec<&'s str>) {
     for stmt in stmts {
         match stmt {
-            Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => out.push(v.name.clone()),
+            Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => out.push(v.name.as_str()),
             Stmt::Rule(r) => collect_global_var_decls(&r.body, out),
             Stmt::If(branches) => {
                 for b in branches.iter() {
@@ -5153,6 +5184,8 @@ struct ScopeCtx {
     /// determine whether a style rule survives — neither is knowable statically).
     /// All other validations still apply.
     defer_extend: bool,
+    /// True only at the stylesheet's top level (depth 0).
+    top_level: bool,
 }
 
 impl ScopeCtx {
@@ -5161,10 +5194,21 @@ impl ScopeCtx {
             decl: DeclScope::Allowed,
             in_style_rule: false,
             defer_extend: false,
+            top_level: true,
         }
     }
     fn with(self, decl: DeclScope) -> Self {
-        ScopeCtx { decl, ..self }
+        ScopeCtx {
+            decl,
+            top_level: false,
+            ..self
+        }
+    }
+    fn nested(self) -> Self {
+        ScopeCtx {
+            top_level: false,
+            ..self
+        }
     }
 }
 
@@ -5178,10 +5222,19 @@ impl ScopeCtx {
 /// - `@content` outside a `@mixin` declaration;
 /// - `@extend` outside a style rule or mixin.
 pub(crate) fn validate_declarations(sheet: &Stylesheet) -> Result<(), Error> {
-    validate_decl_scope(&sheet.stmts, ScopeCtx::root())
+    let mut facts = SheetFacts::default();
+    validate_decl_scope(&sheet.stmts, ScopeCtx::root(), &mut facts)
 }
 
-fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
+/// Validate declarations and return static [`SheetFacts`] gathered in the same
+/// AST pass.
+pub(super) fn validate_and_analyze_declarations(sheet: &Stylesheet) -> Result<SheetFacts, Error> {
+    let mut facts = SheetFacts::default();
+    validate_decl_scope(&sheet.stmts, ScopeCtx::root(), &mut facts)?;
+    Ok(facts)
+}
+
+fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx, facts: &mut SheetFacts) -> Result<(), Error> {
     let scope = ctx.decl;
     for stmt in stmts {
         // Inside a `@function` body dart-sass only permits variable
@@ -5241,17 +5294,40 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
             }
         }
         match stmt {
+            Stmt::VarDecl(v) => {
+                if v.is_global && v.namespace.is_none() {
+                    facts.has_global_slots = true;
+                    facts.dynamic_member_order = true;
+                } else if !facts.has_own_decls
+                    && ctx.top_level
+                    && v.namespace.is_none()
+                    && !is_private_member(&v.name)
+                {
+                    facts.has_own_decls = true;
+                }
+            }
+            Stmt::Use(u) => {
+                if u.star {
+                    facts.dynamic_member_order = true;
+                }
+            }
             Stmt::FunctionDef(c) => {
                 if let Some(msg) = decl_error(scope, "function") {
                     return Err(Error::unpositioned(msg));
                 }
-                validate_decl_scope(&c.body, ctx.with(DeclScope::Function))?;
+                if !facts.has_own_decls && ctx.top_level && !is_private_member(&c.name) {
+                    facts.has_own_decls = true;
+                }
+                validate_decl_scope(&c.body, ctx.with(DeclScope::Function), facts)?;
             }
             Stmt::MixinDef(c) => {
                 if let Some(msg) = decl_error(scope, "mixin") {
                     return Err(Error::unpositioned(msg));
                 }
-                validate_decl_scope(&c.body, ctx.with(DeclScope::Mixin))?;
+                if !facts.has_own_decls && ctx.top_level && !is_private_member(&c.name) {
+                    facts.has_own_decls = true;
+                }
+                validate_decl_scope(&c.body, ctx.with(DeclScope::Mixin), facts)?;
             }
             // `@content` is only legal lexically within a `@mixin` declaration
             // (directly or nested through style rules / control / at-rules). The
@@ -5280,13 +5356,13 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
             Stmt::If(branches) => {
                 let inner = ctx.with(enter_control(scope));
                 for b in branches.iter() {
-                    validate_decl_scope(&b.body, inner)?;
+                    validate_decl_scope(&b.body, inner, facts)?;
                 }
             }
-            Stmt::For(f) => validate_decl_scope(&f.body, ctx.with(enter_control(scope)))?,
-            Stmt::Each(e) => validate_decl_scope(&e.body, ctx.with(enter_control(scope)))?,
+            Stmt::For(f) => validate_decl_scope(&f.body, ctx.with(enter_control(scope)), facts)?,
+            Stmt::Each(e) => validate_decl_scope(&e.body, ctx.with(enter_control(scope)), facts)?,
             Stmt::While { body, .. } => {
-                validate_decl_scope(body, ctx.with(enter_control(scope)))?;
+                validate_decl_scope(body, ctx.with(enter_control(scope)), facts)?;
             }
             // A style rule establishes the style-rule context for `@extend`.
             Stmt::Rule(r) => {
@@ -5294,8 +5370,10 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
                     &r.body,
                     ScopeCtx {
                         in_style_rule: true,
+                        top_level: false,
                         ..ctx
                     },
+                    facts,
                 )?;
             }
             // `@at-root` runs its body at the document root: whether a style
@@ -5308,25 +5386,27 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
                     body,
                     ScopeCtx {
                         defer_extend: true,
+                        top_level: false,
                         ..ctx
                     },
+                    facts,
                 )?;
             }
             // Plain at-rules / `@media` / `@supports` / `@keyframes` preserve
             // both the declaration scope and the style-rule context.
             Stmt::AtRule(ar) => {
                 if let Some(body) = &ar.body {
-                    validate_decl_scope(body, ctx)?;
+                    validate_decl_scope(body, ctx.nested(), facts)?;
                 }
             }
             Stmt::InterpAtRule(ar) => {
                 if let Some(body) = &ar.body {
-                    validate_decl_scope(body, ctx)?;
+                    validate_decl_scope(body, ctx.nested(), facts)?;
                 }
             }
-            Stmt::Media(m) => validate_decl_scope(&m.body, ctx)?,
-            Stmt::Supports(s) => validate_decl_scope(&s.body, ctx)?,
-            Stmt::Keyframes(k) => validate_decl_scope(&k.body, ctx)?,
+            Stmt::Media(m) => validate_decl_scope(&m.body, ctx.nested(), facts)?,
+            Stmt::Supports(s) => validate_decl_scope(&s.body, ctx.nested(), facts)?,
+            Stmt::Keyframes(k) => validate_decl_scope(&k.body, ctx.nested(), facts)?,
             // An `@include`'s content block resolves at the include site, so its
             // `@extend` placement is only knowable at runtime — defer it. The
             // block is still mixin-body-like for declaration validation, so the
@@ -5337,8 +5417,10 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
                         content,
                         ScopeCtx {
                             defer_extend: true,
+                            top_level: false,
                             ..ctx
                         },
+                        facts,
                     )?;
                 }
             }
@@ -5346,15 +5428,17 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
             // a control directive or a function/mixin body; a plain-CSS
             // `@import` is always allowed (passed through verbatim).
             Stmt::Import { args, pos, length }
-                if scope != DeclScope::Allowed
-                    && args.iter().any(|a| matches!(a, ImportArg::Sass { .. })) =>
+                if args.iter().any(|a| matches!(a, ImportArg::Sass { .. })) =>
             {
-                // Positioned at the rule, so the error renders dart's snippet
-                // (`@import "x"` underlined) and its frames — for a loaded file,
-                // the loader chain.
-                let mut e = Error::at("This at-rule is not allowed here.", *pos);
-                e.length = *length;
-                return Err(e);
+                if scope != DeclScope::Allowed {
+                    // Positioned at the rule, so the error renders dart's snippet
+                    // (`@import "x"` underlined) and its frames — for a loaded file,
+                    // the loader chain.
+                    let mut e = Error::at("This at-rule is not allowed here.", *pos);
+                    e.length = *length;
+                    return Err(e);
+                }
+                facts.dynamic_member_order = true;
             }
             // A property set's body is a declaration block: dart parses its
             // children as declarations and a short list of at-rules that
@@ -5366,7 +5450,7 @@ fn validate_decl_scope(stmts: &[Stmt], ctx: ScopeCtx) -> Result<(), Error> {
                     e.length = length;
                     return Err(e);
                 }
-                validate_decl_scope(&ps.body, ctx.with(enter_control(scope)))?;
+                validate_decl_scope(&ps.body, ctx.with(enter_control(scope)), facts)?;
             }
             _ => {}
         }

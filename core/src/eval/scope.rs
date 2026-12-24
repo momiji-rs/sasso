@@ -232,10 +232,23 @@ impl<'a> Evaluator<'a> {
     pub(super) fn define_function(&mut self, name: &str, c: Rc<UserCallable>) {
         if let Some(frame) = self.functions.last_mut() {
             let name = normalize_arg_name(name);
-            let mut frame = frame.get_or_insert_with(new_fn_scope).borrow_mut();
-            let new = frame.insert(name.clone().into_owned(), c).is_none();
-            drop(frame);
-            self.record_callable(MemberKind::Function, &name, new);
+            let mut map = frame.get_or_insert_with(new_fn_scope).borrow_mut();
+            if self.member_order.is_some() && self.scopes.len() == 1 {
+                if let Some(rec) = self.member_order.as_deref_mut() {
+                    match map.entry(name.into_owned()) {
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            e.insert(c);
+                            rec.record_callable_existing(MemberKind::Function, e.key());
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            rec.record_callable_new(MemberKind::Function, e.key());
+                            e.insert(c);
+                        }
+                    }
+                    return;
+                }
+            }
+            map.insert(name.into_owned(), c);
         }
     }
 
@@ -243,10 +256,47 @@ impl<'a> Evaluator<'a> {
     pub(super) fn define_mixin(&mut self, name: &str, c: Rc<UserCallable>) {
         if let Some(frame) = self.mixins.last_mut() {
             let name = normalize_arg_name(name);
-            let mut frame = frame.get_or_insert_with(new_fn_scope).borrow_mut();
-            let new = frame.insert(name.clone().into_owned(), c).is_none();
-            drop(frame);
-            self.record_callable(MemberKind::Mixin, &name, new);
+            let mut map = frame.get_or_insert_with(new_fn_scope).borrow_mut();
+            if self.member_order.is_some() && self.scopes.len() == 1 {
+                if let Some(rec) = self.member_order.as_deref_mut() {
+                    match map.entry(name.into_owned()) {
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            e.insert(c);
+                            rec.record_callable_existing(MemberKind::Mixin, e.key());
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            rec.record_callable_new(MemberKind::Mixin, e.key());
+                            e.insert(c);
+                        }
+                    }
+                    return;
+                }
+            }
+            map.insert(name.into_owned(), c);
+        }
+    }
+
+    /// Insert a callable brought in by a top-level `@import` of a forwarding
+    /// file: it enters the module's table without being recorded as one of the
+    /// module's own declarations, and marks the name so a later redeclaration
+    /// by this module is detected in O(1).
+    pub(super) fn define_imported_forwarded_callable(
+        &mut self,
+        kind: MemberKind,
+        name: &str,
+        c: Rc<UserCallable>,
+    ) {
+        let frames = match kind {
+            MemberKind::Function => &mut self.functions,
+            MemberKind::Mixin => &mut self.mixins,
+            MemberKind::Variable => return,
+        };
+        if let Some(frame) = frames.last_mut() {
+            let key = normalize_arg_name(name).into_owned();
+            if let Some(rec) = self.member_order.as_deref_mut() {
+                rec.note_imported_forwarded_callable(kind, &key);
+            }
+            frame.get_or_insert_with(new_fn_scope).borrow_mut().insert(key, c);
         }
     }
 
@@ -318,9 +368,13 @@ impl<'a> Evaluator<'a> {
             }
         }
         if let Some(scope) = self.scopes.last() {
-            let new = scope.borrow_mut().insert(name.to_owned(), val).is_none();
-            if self.scopes.len() == 1 {
-                self.record_global_variable(name, new);
+            if self.member_order.is_some() && self.scopes.len() == 1 {
+                let new = scope.borrow_mut().insert(name.to_owned(), val).is_none();
+                if let Some(rec) = self.member_order.as_deref_mut() {
+                    rec.record_var(name, new);
+                }
+            } else {
+                scope.borrow_mut().insert(name.to_owned(), val);
             }
         }
         if let Some(frame) = self.var_spans.last() {
@@ -412,8 +466,18 @@ impl<'a> Evaluator<'a> {
         }
         if v.is_global {
             if let Some(g) = self.scopes.first_mut() {
-                let new = g.borrow_mut().insert(v.name.clone(), val).is_none();
-                self.record_global_variable(&v.name, new);
+                let mut g = g.borrow_mut();
+                let new = if let Some(slot) = g.get_mut(&v.name) {
+                    *slot = val;
+                    false
+                } else {
+                    g.insert(v.name.clone(), val);
+                    true
+                };
+                drop(g);
+                if self.member_order.is_some() {
+                    self.record_global_variable(&v.name, new);
+                }
             }
             if let Some(g) = self.var_spans.first_mut() {
                 g.borrow_mut().insert(v.name.clone(), span);

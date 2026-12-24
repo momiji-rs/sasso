@@ -1419,13 +1419,15 @@ impl<'a> Evaluator<'a> {
         // in a mixin body is dart's "This at-rule is not allowed here.");
         // plain CSS has nothing to validate.
         let parsed = parse_with_syntax(&src, syntax).and_then(|sheet| {
-            if !matches!(syntax, Syntax::Css) {
-                super::validate_declarations(&sheet)?;
-            }
-            Ok(sheet)
+            let facts = if !matches!(syntax, Syntax::Css) {
+                super::validate_and_analyze_declarations(&sheet)?
+            } else {
+                SheetFacts::default()
+            };
+            Ok((sheet, facts))
         });
-        let sheet = match parsed {
-            Ok(sheet) => sheet,
+        let (sheet, facts) = match parsed {
+            Ok(parsed) => parsed,
             Err(e) => {
                 // A parse or validation error names the LOADED file: render
                 // eagerly under its url/source (the caller's `@use`/`@forward`
@@ -1476,7 +1478,8 @@ impl<'a> Evaluator<'a> {
                 &key,
                 &diag_url,
                 Rc::clone(&text),
-                &sheet,
+                sheet,
+                facts,
                 config,
                 config_id,
                 pos,
@@ -1538,7 +1541,8 @@ impl<'a> Evaluator<'a> {
         key: &str,
         diag_url: &str,
         module_source: Rc<str>,
-        sheet: &Stylesheet,
+        sheet: Stylesheet,
+        facts: SheetFacts,
         config: HashMap<String, (Value, bool)>,
         config_id: usize,
         pos: Pos,
@@ -1590,12 +1594,16 @@ impl<'a> Evaluator<'a> {
         // never evaluates — creates a variable slot defaulting to null, so the
         // module always exposes the same members regardless of how it's
         // evaluated (dart-sass).
-        let recorder = self.scopes.first().map(OrderRecorder::new);
-        let saved_order = std::mem::replace(&mut self.member_order, recorder);
-        let slots = if css {
-            Vec::new()
+        let recorder = if !css && facts.dynamic_member_order {
+            self.scopes.first().map(|s| Box::new(OrderRecorder::new(s)))
         } else {
+            None
+        };
+        let saved_order = std::mem::replace(&mut self.member_order, recorder);
+        let slots = if !css && facts.has_global_slots {
             self.create_global_slots(&sheet.stmts)
+        } else {
+            Vec::new()
         };
 
         // A plain-CSS module preserves its nesting (no Sass flattening, `&` kept
@@ -1760,6 +1768,19 @@ impl<'a> Evaluator<'a> {
         let origins_canonical = write_origins_canonical || var_origins.keys().all(|k| !k.contains('_'));
         let fn_origins_canonical = fn_origins.keys().all(|k| !k.contains('_'));
         let mixin_origins_canonical = mixin_origins.keys().all(|k| !k.contains('_'));
+        let order = if css {
+            ModuleOrder::empty(forwarded.views)
+        } else if let Some(own_order) = own_order {
+            ModuleOrder::recorded(own_order.names, forwarded.views, forwarded.imports)
+        } else if facts.has_own_decls {
+            if crate::arena::is_bumping() {
+                ModuleOrder::static_sheet(sheet.stmts, forwarded.views)
+            } else {
+                ModuleOrder::compact_static(&sheet.stmts, forwarded.views)
+            }
+        } else {
+            ModuleOrder::empty(forwarded.views)
+        };
         Ok((
             Module {
                 vars: vars_scope,
@@ -1767,7 +1788,7 @@ impl<'a> Evaluator<'a> {
                 functions,
                 mixins,
                 forwarded_builtins: forwarded.builtins,
-                order: ModuleOrder::new(own_order.map(|o| o.names).unwrap_or_default(), forwarded.views),
+                order,
                 var_origins,
                 var_write_origins,
                 fn_origins,
