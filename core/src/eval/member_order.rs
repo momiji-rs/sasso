@@ -93,10 +93,6 @@ pub(super) struct OrderRecorder {
     scope: Scope,
     /// As written: a variable's name is made canonical when it is listed.
     pub(super) names: PerKind<DeclaredNames>,
-    /// `!global` variables whose null slot exists already but which nothing has
-    /// assigned. dart has no slot: it declares such a variable when assigned,
-    /// or as null once the stylesheet that mentions it ends.
-    unset: Vec<String>,
 }
 
 impl OrderRecorder {
@@ -104,7 +100,6 @@ impl OrderRecorder {
         OrderRecorder {
             scope: Rc::clone(scope),
             names: PerKind::default(),
-            unset: Vec::new(),
         }
     }
 }
@@ -307,65 +302,61 @@ impl Module {
 }
 
 impl<'a> Evaluator<'a> {
-    /// Create the null slots of a stylesheet's nested `!global` declarations,
-    /// and return their names for [`Self::settle_global_slots`].
-    pub(super) fn create_global_slots(&mut self, stmts: &[Stmt]) -> Vec<String> {
-        let mut slots: Vec<String> = Vec::new();
-        collect_global_var_decls(stmts, &mut slots);
-        if let Some(global) = self.scopes.first() {
-            let mut vars = global.borrow_mut();
-            let mut recorder = self
-                .member_order
-                .as_mut()
-                .filter(|r| Rc::ptr_eq(&r.scope, global));
-            for name in &slots {
-                if !vars.contains_key(name) {
-                    vars.insert(name.clone(), Value::Null);
-                    if let Some(recorder) = &mut recorder {
-                        recorder.unset.push(name.clone());
+    /// Dart Sass 1.104.1 (2026-12-24) finishes each sheet, including an
+    /// imported partial, by declaring its still-unassigned globals in source
+    /// order. Doing this before execution would make them visible to reads,
+    /// control-flow assignments and `@use ... as *` during evaluation.
+    pub(super) fn settle_global_slots(&mut self, stmts: &[Stmt]) -> Result<(), Error> {
+        crate::stack::check()?;
+        for stmt in stmts {
+            let body: &[Stmt] = match stmt {
+                Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => {
+                    if self.scopes[0].borrow().contains_key(&v.name)
+                        || self.star_variable(&v.name, v.span.0)?.is_some()
+                    {
+                        continue;
                     }
+                    self.scopes[0].borrow_mut().insert(v.name.clone(), Value::Null);
+                    self.record_global_variable(&v.name, true);
+                    continue;
                 }
+                Stmt::If(branches) => {
+                    for branch in branches.iter() {
+                        self.settle_global_slots(&branch.body)?;
+                    }
+                    continue;
+                }
+                Stmt::FunctionDef(c) | Stmt::MixinDef(c) => &c.body,
+                Stmt::Include(inc) => inc.content.as_deref().unwrap_or_default(),
+                Stmt::Rule(r) => &r.body,
+                Stmt::PropertySet(p) => &p.body,
+                Stmt::For(f) => &f.body,
+                Stmt::Each(e) => &e.body,
+                Stmt::While { body, .. } | Stmt::AtRoot { body, .. } => body,
+                Stmt::Media(m) => &m.body,
+                Stmt::Supports(s) => &s.body,
+                Stmt::Keyframes(k) => &k.body,
+                Stmt::AtRule(ar) => ar.body.as_deref().unwrap_or_default(),
+                Stmt::InterpAtRule(ar) => ar.body.as_deref().unwrap_or_default(),
+                _ => continue,
+            };
+            if !body.is_empty() {
+                self.settle_global_slots(body)?;
             }
         }
-        slots
+        Ok(())
     }
 
-    /// The stylesheet that created `slots` has ended: those still unassigned
-    /// are declared here, as null.
-    pub(super) fn settle_global_slots(&mut self, slots: Vec<String>) {
-        let Some(recorder) = &mut self.member_order else {
-            return;
-        };
-        for name in slots {
-            if let Some(at) = recorder.unset.iter().position(|n| *n == name) {
-                recorder.unset.remove(at);
-                recorder.names.vars.push(&name);
-            }
-        }
-    }
-
-    /// A variable was assigned in the outermost scope; `new` when it had no
-    /// entry there.
+    /// Record only first assignments in the module currently being loaded.
     pub(super) fn record_global_variable(&mut self, name: &str, new: bool) {
-        let Some(recorder) = &mut self.member_order else {
-            return;
-        };
-        if !new && recorder.unset.is_empty() {
+        if !new {
             return;
         }
-        if !self
-            .scopes
-            .first()
-            .is_some_and(|s| Rc::ptr_eq(s, &recorder.scope))
-        {
-            return;
+        if let Some(recorder) = &mut self.member_order {
+            if Rc::ptr_eq(&self.scopes[0], &recorder.scope) {
+                recorder.names.vars.push(name);
+            }
         }
-        if let Some(at) = recorder.unset.iter().position(|n| n == name) {
-            recorder.unset.remove(at);
-        } else if !new {
-            return;
-        }
-        recorder.names.vars.push(name);
     }
 
     /// A function or mixin was defined in the innermost frame.

@@ -1586,17 +1586,8 @@ impl<'a> Evaluator<'a> {
         let saved_at_root_hoist = std::mem::take(&mut self.at_root_hoist);
         self.loading.push(key.to_string());
 
-        // A `$var: ... !global` anywhere in the module — even in a branch that
-        // never evaluates — creates a variable slot defaulting to null, so the
-        // module always exposes the same members regardless of how it's
-        // evaluated (dart-sass).
         let recorder = self.scopes.first().map(OrderRecorder::new);
         let saved_order = std::mem::replace(&mut self.member_order, recorder);
-        let slots = if css {
-            Vec::new()
-        } else {
-            self.create_global_slots(&sheet.stmts)
-        };
 
         // A plain-CSS module preserves its nesting (no Sass flattening, `&` kept
         // literal); a Sass module runs the normal evaluator — after its own
@@ -1606,12 +1597,12 @@ impl<'a> Evaluator<'a> {
         } else {
             self.warn_import_rules(&sheet.stmts);
             self.exec(&sheet.stmts, &[], sink)
+                .and_then(|_| self.settle_global_slots(&sheet.stmts))
         };
         // Render a body error NOW, while the module's url/source and the
         // loader's `@use`/`@forward` frame are still current — after the
         // restores below, finalize would name the caller's file instead.
         let result = result.map_err(|e| self.finalize_error(e));
-        self.settle_global_slots(slots);
         let own_order = std::mem::replace(&mut self.member_order, saved_order);
 
         self.loading.pop();

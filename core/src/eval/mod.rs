@@ -4470,11 +4470,6 @@ impl<'a> Evaluator<'a> {
                             let saved_star = std::mem::take(&mut self.star_modules);
                             let saved_used_user = std::mem::take(&mut self.used_user_modules);
                             let saved_star_user = std::mem::take(&mut self.star_user_modules);
-                            // Nested `$var: ... !global` declarations in the
-                            // imported sheet register null slots in the
-                            // importing module too (dart-sass: members are
-                            // statically visible).
-                            let slots = self.create_global_slots(&sheet.stmts);
                             // The imported file's own `@forward`s expose members
                             // as if defined in the importer; collect them
                             // separately, then merge into the current scope.
@@ -4543,6 +4538,7 @@ impl<'a> Evaluator<'a> {
                             // frame from above is still on the stack).
                             let result = self
                                 .exec(&sheet.stmts, parents, sink)
+                                .and_then(|_| self.settle_global_slots(&sheet.stmts))
                                 .map_err(|e| self.finalize_error(e));
                             self.leave_call(saved_member);
                             self.current_url = saved_import_url;
@@ -4564,7 +4560,6 @@ impl<'a> Evaluator<'a> {
                             self.star_user_modules = saved_star_user;
                             self.loading.pop();
                             result?;
-                            self.settle_global_slots(slots);
                             // A `@forward`ed member from the imported file becomes
                             // an ordinary member of the importing scope: dart's
                             // @import is textual inclusion, so each forwarded
@@ -4714,37 +4709,6 @@ fn expr_contains_calc_substitution(e: &Expr) -> bool {
         Expr::Calc { inner } => expr_contains_calc_substitution(inner),
         Expr::List { items, .. } => items.iter().any(expr_contains_calc_substitution),
         _ => false,
-    }
-}
-
-/// Collect the names of every `$var: ... !global` declaration nested inside
-/// block statements (rules, conditionals, loops, mixins are NOT entered —
-/// dart-sass registers slots for statically visible nested globals in rules
-/// and control flow). Top-level declarations register themselves on
-/// evaluation.
-fn collect_global_var_decls(stmts: &[Stmt], out: &mut Vec<String>) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::VarDecl(v) if v.is_global && v.namespace.is_none() => out.push(v.name.clone()),
-            Stmt::Rule(r) => collect_global_var_decls(&r.body, out),
-            Stmt::If(branches) => {
-                for b in branches.iter() {
-                    collect_global_var_decls(&b.body, out);
-                }
-            }
-            Stmt::For(f) => collect_global_var_decls(&f.body, out),
-            Stmt::Each(e) => collect_global_var_decls(&e.body, out),
-            Stmt::While { body, .. } | Stmt::AtRoot { body, .. } => collect_global_var_decls(body, out),
-            Stmt::Media(m) => collect_global_var_decls(&m.body, out),
-            Stmt::Supports(s) => collect_global_var_decls(&s.body, out),
-            Stmt::Keyframes(k) => collect_global_var_decls(&k.body, out),
-            Stmt::AtRule(ar) => {
-                if let Some(b) = &ar.body {
-                    collect_global_var_decls(b, out);
-                }
-            }
-            _ => {}
-        }
     }
 }
 
