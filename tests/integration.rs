@@ -3503,6 +3503,65 @@ fn module_members_redeclared_after_an_import_keep_their_first_own_position() {
     );
 }
 
+/// Dart Sass 1.104.1, 2026-12-24. Each owning key replays its map, so the
+/// last occurrence of a part determines ownership on the next forward.
+#[test]
+fn module_members_replay_nonconsecutive_owners() {
+    fn declare(names: &str) -> String {
+        names
+            .chars()
+            .map(|n| format!("${n}:1; @function {n}() {{@return 1}} @mixin {n} {{a:b}}"))
+            .collect()
+    }
+    let importer = MemImporter(HashMap::from([
+        ("m0".into(), declare("abc")),
+        ("m1".into(), format!("@forward 'm0'; {}", declare("acd"))),
+        ("m2".into(), "@forward 'm1';".into()),
+        ("o".into(), "@forward 'm2';".into()),
+    ]));
+    let entry = "@use 'sass:meta'; @use 'sass:map'; @use 'o';
+        a { v:map.keys(meta.module-variables('o')); f:map.keys(meta.module-functions('o')); m:map.keys(meta.module-mixins('o')); }";
+    let css = compile(entry, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(css, "a {\n  v: \"a\", \"c\", \"d\", \"b\";\n  f: \"a\", \"c\", \"d\", \"b\";\n  m: \"a\", \"c\", \"d\", \"b\";\n}");
+}
+
+/// An imported sheet finishes in the import site's scope (Dart Sass
+/// 1.104.1, 2026-12-24). Only an executed global write escapes the rule.
+#[test]
+fn module_globals_from_nested_imports_settle_locally() {
+    for (partial, expected) in [
+        ("@mixin init { $late:1 !global; }", ".r {\n  here: true;\n  global: false;\n}\n\n.out {\n  exists: false;\n}\n\na {\n  v: ();\n}"),
+        ("$late:7 !global;", ".r {\n  here: true;\n  global: true;\n}\n\n.out {\n  exists: true;\n}\n\na {\n  v: (\"late\": 7);\n}"),
+    ] {
+        let importer = MemImporter(HashMap::from([
+            ("late".into(), partial.into()),
+            ("o".into(), "@use 'sass:meta'; .r { @import 'late'; here:meta.variable-exists('late'); global:meta.global-variable-exists('late'); }
+                .out { exists:meta.global-variable-exists('late'); }".into()),
+        ]));
+        let entry = "@use 'sass:meta'; @use 'o'; a { v:meta.inspect(meta.module-variables('o')); }";
+        let css = compile(entry, &Options::default().with_importer(&importer)).unwrap();
+        assert_eq!(css, expected, "{partial}");
+    }
+}
+
+/// Dart Sass 1.104.1 (CLI and JS API, 2026-12-24) moves the imported
+/// forward to the end even when its module was also used as a star.
+#[test]
+fn module_members_reimport_a_starred_forward() {
+    let importer = MemImporter(HashMap::from([
+        ("a".into(), "$a:1;".into()),
+        ("b".into(), "$b:2;".into()),
+        ("fa".into(), "@forward 'a';".into()),
+        (
+            "o".into(),
+            "@use 'a' as *; @forward 'a'; @forward 'b'; @import 'fa';".into(),
+        ),
+    ]));
+    let entry = "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v:map.keys(meta.module-variables('o')); }";
+    let css = compile(entry, &Options::default().with_importer(&importer)).unwrap();
+    assert_eq!(css, "a {\n  v: \"b\", \"a\";\n}");
+}
+
 /// `meta.module-*` lists a user module's members in dart's order, which is not
 /// alphabetical (#209). Every expected list is the pinned dart-sass 1.104.1's,
 /// measured on 2026-12-24.
