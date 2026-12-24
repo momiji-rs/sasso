@@ -3544,6 +3544,81 @@ fn module_globals_from_nested_imports_settle_locally() {
     }
 }
 
+/// Dart Sass 1.104.1 (2026-12-24) treats the synthetic declaration at
+/// import completion like !default. A null outer binding permits a local.
+#[test]
+fn module_globals_nested_import_checks_the_value_of_outer_bindings() {
+    for (outer, star, expected) in [
+        ("$late: null;", "", ".r {\n  value: 7;\n}"),
+        ("$late: 4;", "", ".r {\n  value: 4;\n}"),
+        ("", "@use 'dep' as *;", ".r {\n  value: 7;\n}"),
+    ] {
+        let importer = MemImporter(HashMap::from([
+            ("dep".into(), "$late: null;".into()),
+            (
+                "late".into(),
+                format!("{star} @mixin init {{ $late: 1 !global; }}"),
+            ),
+            (
+                "o".into(),
+                format!("{outer} .r {{ @import 'late'; @if true {{ $late: 7; }} value: $late; }}"),
+            ),
+        ]));
+        let css = compile("@use 'o';", &Options::default().with_importer(&importer)).unwrap();
+        assert_eq!(css, expected, "{outer} {star}");
+    }
+}
+
+/// A mixin captured from a rule-local import can create module variables
+/// after the first listing. Dart Sass 1.104.1, 2026-12-24.
+#[test]
+fn module_members_escaped_mixin_extends_only_live_variable_maps() {
+    let holder = "@use 'sass:meta'; .r { @import 'exp'; $handler: meta.get-mixin('init') !global; }";
+    let entry = "@use 'sass:meta'; @use 'sass:map'; @use 'o';
+        .before { v: map.keys(meta.module-variables('o')) }
+        @include meta.apply(o.$handler);
+        .after { v: map.keys(meta.module-variables('o')) }
+        @include meta.apply(o.$handler);
+        .again { v: map.keys(meta.module-variables('o')) }";
+    let run = |module: &str, src: &str| {
+        let importer = MemImporter(HashMap::from([
+            (
+                "exp".into(),
+                "@mixin init { $z: 1 !global; $a: 2 !global; }".into(),
+            ),
+            ("dep".into(), "$d: 9;".into()),
+            ("source".into(), holder.into()),
+            (
+                "caller".into(),
+                "@use 'source'; @use 'sass:meta'; @include meta.apply(source.$handler);".into(),
+            ),
+            ("o".into(), module.into()),
+        ]));
+        compile(src, &Options::default().with_importer(&importer)).unwrap()
+    };
+    assert_eq!(
+        run(holder, entry),
+        ".before {\n  v: \"handler\";\n}\n\n.after {\n  v: \"handler\", \"z\", \"a\";\n}\n\n.again {\n  v: \"handler\", \"z\", \"a\";\n}"
+    );
+    // A merged map fixes its keys at construction, even for its own declarations.
+    assert_eq!(
+        run(&format!("@forward 'dep'; {holder}"), entry),
+        ".before {\n  v: \"d\", \"handler\";\n}\n\n.after {\n  v: \"d\", \"handler\";\n}\n\n.again {\n  v: \"d\", \"handler\";\n}"
+    );
+    assert_eq!(
+        run("@forward 'source';", entry),
+        ".before {\n  v: \"handler\";\n}\n\n.after {\n  v: \"handler\";\n}\n\n.again {\n  v: \"handler\";\n}"
+    );
+    // A forward made after the writes includes the newly added keys.
+    assert_eq!(
+        run(
+            "@use 'caller'; @forward 'source';",
+            "@use 'sass:meta'; @use 'sass:map'; @use 'o'; a { v: map.keys(meta.module-variables('o')) }"
+        ),
+        "a {\n  v: \"handler\", \"z\", \"a\";\n}"
+    );
+}
+
 /// Dart Sass 1.104.1 (CLI and JS API, 2026-12-24) moves the imported
 /// forward to the end even when its module was also used as a star.
 #[test]
