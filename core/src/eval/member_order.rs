@@ -73,6 +73,9 @@ impl DeclaredNames {
     }
 
     fn remove_all(&mut self, taken: &FxHashSet<String>) {
+        if taken.is_empty() || self.ends.is_empty() {
+            return;
+        }
         let mut kept = DeclaredNames::default();
         for name in self.iter() {
             if !taken.contains(normalize_var_name(name).as_ref()) {
@@ -93,6 +96,9 @@ pub(super) struct OrderRecorder {
     scope: Scope,
     /// As written: a variable's name is made canonical when it is listed.
     pub(super) names: PerKind<DeclaredNames>,
+    // Only a top-level import of a forwarding file can insert callables
+    // that don't count as own declarations. Allocate only for those imports.
+    imported: Option<Box<PerKind<FxHashSet<String>>>>,
 }
 
 impl OrderRecorder {
@@ -100,6 +106,7 @@ impl OrderRecorder {
         OrderRecorder {
             scope: Rc::clone(scope),
             names: PerKind::default(),
+            imported: None,
         }
     }
 }
@@ -399,11 +406,15 @@ impl<'a> Evaluator<'a> {
         let Some(recorder) = &mut self.member_order else {
             return;
         };
-        let names = recorder.names.of_mut(kind);
-        // One already in the table may have come from an `@import`ed
-        // `@forward`, in which case this is the module's first own definition.
-        if new || !names.iter().any(|n| n == name) {
-            names.push(name);
+        // A local redeclaration of an imported callable is its first own
+        // definition. Other replacements retain their original position.
+        if new
+            || recorder
+                .imported
+                .as_mut()
+                .is_some_and(|set| set.of_mut(kind).remove(name))
+        {
+            recorder.names.of_mut(kind).push(name);
         }
     }
 
@@ -447,6 +458,11 @@ impl<'a> Evaluator<'a> {
             } else {
                 kept.push(view);
             }
+        }
+        if !taken.functions.is_empty() || !taken.mixins.is_empty() {
+            let imported = recorder.imported.get_or_insert_with(Default::default);
+            imported.functions.extend(taken.functions);
+            imported.mixins.extend(taken.mixins);
         }
         kept.extend(moved);
         kept.extend(views);
