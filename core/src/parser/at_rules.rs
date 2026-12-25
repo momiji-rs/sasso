@@ -37,6 +37,7 @@ impl Parser {
             stamp_at_keyword(&mut stmt, pos);
             return Ok(stmt);
         }
+        let name_start = self.sc.mark();
         let name = self.read_ident_name()?;
         if self.sc.peek() == Some('#') && self.sc.peek_at(1) == Some('{') {
             let mut stmt = self.parse_interp_at_rule(vec![TplPiece::Lit(name.into())])?;
@@ -163,7 +164,16 @@ impl Parser {
             _ if name.eq_ignore_ascii_case("function") || name.eq_ignore_ascii_case("mixin") => {
                 self.parse_css_custom_callable(name)
             }
-            _ => self.parse_generic_at_rule(name),
+            // Dispatch Sass keywords using the parsed spelling, but preserve
+            // escapes in unknown CSS rules (Dart Sass 1.109.0, 2026-12-24).
+            _ => {
+                let name = if self.sc.byte_len_from(name_start) != name.len() {
+                    self.sc.slice_from(name_start)
+                } else {
+                    name
+                };
+                self.parse_generic_at_rule(name)
+            }
         };
         let mut stmt = stmt?;
         stamp_at_keyword(&mut stmt, pos);

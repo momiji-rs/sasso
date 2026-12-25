@@ -219,8 +219,8 @@ impl SassFunction {
     /// The `inspect()` / debug form, `get-function("name")` (dart-sass).
     pub(crate) fn inspect(&self) -> String {
         format!(
-            "get-function(\"{}\")",
-            declared_name(self.user.as_ref(), &self.name)
+            "get-function({})",
+            serialize_quoted(&declared_name(self.user.as_ref(), &self.name))
         )
     }
 }
@@ -306,7 +306,10 @@ impl PartialEq for SassMixin {
 impl SassMixin {
     /// The `inspect()` / debug form, `get-mixin("name")` (dart-sass).
     pub(crate) fn inspect(&self) -> String {
-        format!("get-mixin(\"{}\")", declared_name(self.user.as_ref(), &self.name))
+        format!(
+            "get-mixin({})",
+            serialize_quoted(&declared_name(self.user.as_ref(), &self.name))
+        )
     }
 }
 

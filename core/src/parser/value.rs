@@ -68,9 +68,15 @@ impl Parser {
         while matches!(self.sc.peek_at(i), Some(' ' | '\t' | '\n' | '\r' | '\x0c')) {
             i += 1;
         }
+        let start = i;
         for ch in "important".chars() {
             match self.sc.peek_at(i) {
                 Some(c) if c.eq_ignore_ascii_case(&ch) => i += 1,
+                Some('\\') => {
+                    return decode_ident(self.sc.rest(), start)
+                        .0
+                        .eq_ignore_ascii_case("important")
+                }
                 _ => return false,
             }
         }
@@ -1214,7 +1220,11 @@ impl Parser {
                 // A CSS escape is part of the unit, decoded like any
                 // identifier (`1\65 m` is the unit `em`).
                 Some('\\') => match self.read_escape_char() {
-                    Ok(c) => scratch_push_char(&mut self.str_scratch, c),
+                    Ok(c) => {
+                        let first = self.str_scratch.len() == start && c != '-';
+                        let _paused = crate::arena::pause();
+                        push_ident_escape(&mut self.str_scratch, c, first);
+                    }
                     Err(e) => {
                         self.str_scratch.truncate(start);
                         return Err(e);
@@ -1222,6 +1232,22 @@ impl Parser {
                 },
                 _ => break,
             }
+        }
+        // Preserve the unit boundary when the normalized spelling would
+        // otherwise be parsed as another exponent on a round trip.
+        let unit = &self.str_scratch.as_bytes()[start..];
+        if unit == b"-" {
+            let _paused = crate::arena::pause();
+            self.str_scratch.replace_range(start.., "\\2d ");
+        } else if matches!(unit, [b'-', b'0'..=b'9', ..]) {
+            let digit = unit[1];
+            let _paused = crate::arena::pause();
+            self.str_scratch
+                .replace_range(start + 1..start + 2, &format!("\\{digit:x} "));
+        } else if matches!(unit, [b'e' | b'E', b'0'..=b'9', ..]) {
+            let escaped = "\\65 ";
+            let _paused = crate::arena::pause();
+            self.str_scratch.replace_range(start..start + 1, escaped);
         }
         let unit = intern_unit(&mut self.unit_names, &self.str_scratch[start..]);
         self.str_scratch.truncate(start);
@@ -1264,9 +1290,7 @@ impl Parser {
                     self.sc.bump();
                     ident.push(c);
                 }
-                // Escapes store their canonical spelling (`#f00000\9\0` keeps
-                // `\9 \0 ` — a control character re-serializes as a hex
-                // escape, like dart's identifier canonicalization).
+                // A hash identifier never qualifies for the standalone \0 hack.
                 Some('\\') => {
                     let c = self.read_escape_char()?;
                     push_ident_escape(&mut ident, c, false);
@@ -1611,6 +1635,16 @@ impl Parser {
                 }
                 Some('\\') if ESCAPES => {
                     let c = self.consume_escape()?;
+                    // Only the standalone `\0` browser hack survives in 1.109.
+                    let c = if c == '\0'
+                        && (emitted != 0
+                            || self.sc.peek().is_some_and(|ch| is_ident_char(ch) || ch == '\\')
+                            || (self.sc.peek() == Some('#') && self.sc.peek_at(1) == Some('{')))
+                    {
+                        '\u{fffd}'
+                    } else {
+                        c
+                    };
                     // The escape is at "identifier start" when it is the very
                     // first code point, or the code point right after a single
                     // leading literal/escaped `-`.

@@ -498,6 +498,18 @@ fn skip_attribute(chars: &[char], start: usize) -> usize {
     chars.len()
 }
 
+// In Dart Sass 1.109.0 (2026-12-24), escapes in An+B are interpreted
+// before keyword recognition. Leave any selector following "of" intact.
+fn decode_nth(arg: &str) -> std::borrow::Cow<'_, str> {
+    if !arg.contains('\\') {
+        return std::borrow::Cow::Borrowed(arg);
+    }
+    let end = find_of_keyword(&arg.to_ascii_lowercase()).unwrap_or(arg.len());
+    let mut decoded = parse::decode_css_escapes(&arg[..end]);
+    decoded.push_str(&arg[end..]);
+    std::borrow::Cow::Owned(decoded)
+}
+
 /// Normalize a `:nth-child(…)` / `:nth-last-child(…)` pseudo's An+B argument
 /// (`2n + 1` → `2n+1`, `2N + 1` → `2n+1`, `3n - 2` → `3n-2`), preserving an
 /// `of <selector>` tail. Only the lowercase `nth-child`/`nth-last-child`
@@ -513,7 +525,8 @@ pub(crate) fn normalize_nth(text: &str) -> Option<String> {
     if name != ":nth-child" && name != ":nth-last-child" {
         return None;
     }
-    let arg = &text[open + 1..text.len() - 1];
+    let decoded = decode_nth(&text[open + 1..text.len() - 1]);
+    let arg = decoded.as_ref();
     // Split off an `of <selector>` tail at a whitespace-bounded `of` keyword.
     let lower = arg.to_ascii_lowercase();
     let (anb, of_sel) = match find_of_keyword(&lower) {
@@ -550,7 +563,7 @@ pub(crate) fn normalize_nth(text: &str) -> Option<String> {
 ///   After the An+B, an optional ` of <selector>` tail (whitespace-introduced)
 ///   is allowed; any other trailing content is rejected.
 pub(crate) fn validate_nth(arg: &str) -> Result<(), &'static str> {
-    let chars: Vec<char> = arg.chars().collect();
+    let chars: Vec<char> = decode_nth(arg).chars().collect();
     let mut i = 0usize;
     let skip_ws = |i: &mut usize| {
         while *i < chars.len() && is_css_whitespace(chars[*i]) {

@@ -324,7 +324,7 @@ pub(crate) fn is_css_whitespace(c: char) -> bool {
 /// that one, not as two. And a backslash before a newline is a line
 /// continuation inside a string, contributing nothing, where "newline" again
 /// means LF, CR, CRLF or form feed.
-fn decode_css_escapes(raw: &str) -> String {
+pub(super) fn decode_css_escapes(raw: &str) -> String {
     if !raw.contains('\\') {
         return raw.to_string();
     }

@@ -942,7 +942,7 @@ fn write_selectors_compressed(out: &mut String, selectors: &[String]) {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&crate::selector::compress_selector(sel));
+        push_selector_text(out, &crate::selector::compress_selector(sel));
     }
 }
 
@@ -1068,6 +1068,23 @@ fn push_comment_text(out: &mut String, text: &str, indent: &str, start_col: usiz
     }
 }
 
+// Dart Sass 1.109.0 (2026-12-24) always terminates a private-use
+// escape in a selector, even in compressed output.
+fn push_selector_text(out: &mut String, text: &str) {
+    if text.is_ascii() {
+        out.push_str(text);
+        return;
+    }
+    for ch in text.chars() {
+        if crate::value::is_private_use(ch as u32) {
+            use std::fmt::Write;
+            let _ = write!(out, "\\{:x} ", ch as u32);
+        } else {
+            out.push(ch);
+        }
+    }
+}
+
 /// Write a rule's selector list in expanded style: a complex selector flagged
 /// with a source line break starts on its own line (aligned to the rule's
 /// indent), the others are `, `-joined; a line break INSIDE a selector (a
@@ -1091,11 +1108,11 @@ fn write_selector_list(out: &mut String, selectors: &[String], linebreaks: &[boo
                     out.push('\n');
                     out.push_str(indent);
                 }
-                out.push_str(line);
+                push_selector_text(out, line);
                 first = false;
             }
         } else {
-            out.push_str(sel);
+            push_selector_text(out, sel);
         }
     }
 }

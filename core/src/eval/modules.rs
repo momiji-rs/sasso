@@ -1,4 +1,14 @@
+use super::meta::ModuleRef;
 use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum LoadMode {
+    Use,
+    LoadCss,
+    // Dart Sass 1.109.0 (2026-12-24): meta.load evaluates a live module
+    // without emitting it or attaching its CSS to the caller's extension graph.
+    Reference,
+}
 
 /// The evaluator file-context fields swapped by [`Evaluator::enter_origin_file`]
 /// and restored by [`Evaluator::leave_module_file`]:
@@ -6,6 +16,18 @@ use super::*;
 pub(super) type SavedModuleFile = (Rc<str>, Rc<str>, Option<Rc<str>>, Rc<CanonicalUrl>);
 
 impl<'a> Evaluator<'a> {
+    pub(super) fn module_emitted(&self, key: &str) -> bool {
+        self.module_cache
+            .borrow()
+            .get(key)
+            .map_or(true, |m| m.emitted_main.get())
+            || self
+                .load_css_copies
+                .borrow()
+                .iter()
+                .any(|copy| copy.source_module == key)
+    }
+
     /// Register an `@extend` directive: validate the (interpolation-resolved)
     /// target, then record one [`PendingExtend`] per comma-separated target.
     /// `parents` is the enclosing style-rule selector list; `@extend` outside a
@@ -528,6 +550,7 @@ impl<'a> Evaluator<'a> {
                 crate::selector::Simple::Placeholder(n) if n.starts_with('-') || n.starts_with('_'));
             if !ext.optional
                 && !ext.matched.get()
+                && self.module_emitted(&pe.origin)
                 && !self.bogus_selectors.iter().any(|b| b.site().contains(&pe.target))
                 && !(self.placeholder_rules.iter().map(TargetSite::site))
                     .chain(self.empty_rules.iter().map(EmptyRule::site))
@@ -593,7 +616,18 @@ impl<'a> Evaluator<'a> {
                 pos,
             ));
         }
-        let mut iter = pos_args.into_iter();
+        self.meta_load(&pos_args, &named, pos, Some((parents, sink)))?;
+        Ok(())
+    }
+
+    pub(super) fn meta_load(
+        &mut self,
+        pos_args: &[Value],
+        named: &[(String, Value)],
+        pos: Pos,
+        output: Option<(&[String], &mut Sink<'_>)>,
+    ) -> Result<ModuleRef, Error> {
+        let mut iter = pos_args.iter().cloned();
         let mut url_val = iter.next();
         let mut with_val = iter.next();
         if iter.next().is_some() {
@@ -602,7 +636,7 @@ impl<'a> Evaluator<'a> {
                 pos,
             ));
         }
-        for (n, v) in named {
+        for (n, v) in named.iter().cloned() {
             match n.as_str() {
                 "url" => url_val = Some(v),
                 "with" => with_val = Some(v),
@@ -622,7 +656,7 @@ impl<'a> Evaluator<'a> {
         // Build the configuration from the `$with` map (string keys → variables).
         let mut config: HashMap<String, (Value, bool)> = HashMap::default();
         match with_val.take() {
-            None => {}
+            None | Some(Value::Null) => {}
             // An empty literal `()` parses as an empty list, not a map.
             Some(Value::List(l)) if l.items.is_empty() => {}
             Some(Value::Map(m)) => {
@@ -655,14 +689,14 @@ impl<'a> Evaluator<'a> {
         }
         // A built-in `sass:*` module emits no CSS (and can't be configured).
         if let Some(m) = url.strip_prefix("sass:") {
-            if crate::builtins::is_module(m) {
+            if let Some(module) = crate::builtins::module_name(m) {
                 if !config.is_empty() {
                     return Err(Error::at(
                         format!("Built-in module sass:{m} can't be configured."),
                         pos,
                     ));
                 }
-                return Ok(());
+                return Ok(ModuleRef::Builtin(module));
             }
             return Err(Error::at("Can't find stylesheet to import.".to_string(), pos));
         }
@@ -672,16 +706,18 @@ impl<'a> Evaluator<'a> {
         // matter where load-css is invoked (dart-sass) — then splice the emitted
         // nodes into the caller's position.
         let mut buf: Vec<OutNode> = Vec::new();
-        let consumed = {
+        let (parents, mode) = match &output {
+            Some((parents, _)) => (*parents, LoadMode::LoadCss),
+            None => (&[][..], LoadMode::Reference),
+        };
+        let (module, consumed) = {
             let mut module_sink = Sink::Top(&mut buf);
             let config_id = if config.is_empty() {
                 0
             } else {
                 self.fresh_config_id()
             };
-            let (_module, consumed) =
-                self.load_module(&url, config, config_id, pos, parents, true, &mut module_sink)?;
-            consumed
+            self.load_module(&url, config, config_id, pos, parents, mode, &mut module_sink)?
         };
         if conf_keys.iter().any(|k| !consumed.contains(k)) {
             return Err(Error::at(
@@ -689,7 +725,43 @@ impl<'a> Evaluator<'a> {
                 pos,
             ));
         }
-        splice_nodes(sink, buf);
+        if let Some((_, sink)) = output {
+            splice_nodes(sink, buf);
+        }
+        Ok(ModuleRef::User(module))
+    }
+
+    pub(super) fn css_evaled(
+        &mut self,
+        args: Vec<Value>,
+        named: Vec<(String, Value)>,
+        content: Option<Rc<[Stmt]>>,
+        pos: Pos,
+        parents: &[String],
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Error> {
+        if content.is_some() {
+            return Err(Error::at("Mixin doesn't accept a content block.", pos));
+        }
+        let value = match (args.as_slice(), named.as_slice()) {
+            ([value], []) => value,
+            ([], [(name, value)]) if name == "module" => value,
+            ([], []) => return Err(Error::at("Missing argument $module.", pos)),
+            _ => {
+                return Err(Error::at(
+                    format!(
+                        "Only 1 argument allowed, but {} were passed.",
+                        args.len() + named.len()
+                    ),
+                    pos,
+                ))
+            }
+        };
+        if let ModuleRef::User(module) = self.module_ref(value, pos)? {
+            let nodes = self.clone_module_css(&module.key);
+            let nodes = regroup_load_css_copy(nodes, &mut false);
+            splice_nodes(sink, reparent_nodes(nodes, parents));
+        }
         Ok(())
     }
 
@@ -782,7 +854,7 @@ impl<'a> Evaluator<'a> {
         // in the module (parse or eval) carries the loader chain
         // (dart: `_mod.scss 3:19  @use` / `main.scss 1:1  root stylesheet`).
         let saved_member = self.enter_call(pos, 0, Rc::from("@use"));
-        let result = self.load_module(url, conf, config_id, pos, parents, false, sink);
+        let result = self.load_module(url, conf, config_id, pos, parents, LoadMode::Use, sink);
         self.leave_call(saved_member);
         let (module, consumed) = result?;
         // Any configured variable the module did not consume via a `!default`
@@ -1168,7 +1240,7 @@ impl<'a> Evaluator<'a> {
         config_id: usize,
         pos: Pos,
         parents: &[String],
-        force_reemit: bool,
+        mode: LoadMode,
         sink: &mut Sink<'_>,
     ) -> Result<(Rc<Module>, Vec<String>), Error> {
         // Inside a module-loading `@import`, every load re-emits as a clone.
@@ -1176,8 +1248,8 @@ impl<'a> Evaluator<'a> {
         // the combined css node-by-node, so every re-visited top-level style
         // rule re-acquires isGroupEnd — the copy's rules blank-separate like
         // freshly written ones (reveal.js print/pdf.scss).
-        let is_load_css = force_reemit;
-        let force_reemit = force_reemit || self.import_clone.is_some();
+        let is_load_css = mode == LoadMode::LoadCss;
+        let force_reemit = mode != LoadMode::Use || self.import_clone.is_some();
         let importer = self.options.importer;
         // The caller's importer runs OUTSIDE the arena scope: anything it
         // allocates (e.g. a cache of paths it owns) must survive past this
@@ -1341,6 +1413,9 @@ impl<'a> Evaluator<'a> {
             // in place, and dart-sass 1.104.1 no longer re-emits the ones that
             // preceded the module's first load.
             push_run(sink, own_run);
+            if mode == LoadMode::Reference {
+                return Ok((existing, consumed));
+            }
             if force_reemit {
                 // A `meta.load-css` copy re-emits the module's whole SUBTREE
                 // at the call site with per-module copy scopes: the caller's
@@ -1470,6 +1545,8 @@ impl<'a> Evaluator<'a> {
         if outside {
             self.outside_main.push(crate::fxhash::FxHashSet::default());
         }
+        let was_loading_reference = self.loading_reference;
+        self.loading_reference |= mode == LoadMode::Reference;
         let evaluated = {
             let mut buf_sink = Sink::Top(&mut css_buf);
             self.eval_module(
@@ -1484,6 +1561,7 @@ impl<'a> Evaluator<'a> {
                 is_css,
             )
         };
+        self.loading_reference = was_loading_reference;
         let embedded = if outside {
             self.outside_main.pop().unwrap_or_default()
         } else {
@@ -1497,6 +1575,9 @@ impl<'a> Evaluator<'a> {
             .borrow_mut()
             .insert(key.clone(), Rc::clone(&module));
         push_run(sink, own_run);
+        if mode == LoadMode::Reference {
+            return Ok((module, consumed));
+        }
         // A first load through `meta.load-css` (force_reemit) splices the
         // module's whole subtree under per-module copy scopes at the call site;
         // an ordinary `@use`/`@forward` load wraps its own CSS in its module
@@ -1754,6 +1835,7 @@ impl<'a> Evaluator<'a> {
         let mixin_origins_canonical = mixin_origins.keys().all(|k| !k.contains('_'));
         Ok((
             Module {
+                key: key.to_owned(),
                 vars: vars_scope,
                 var_spans: var_spans_scope,
                 functions,
@@ -1907,7 +1989,7 @@ impl<'a> Evaluator<'a> {
         // Diagnostic `@forward` frame — see the matching `@use` wrap in
         // `exec_use`.
         let saved_member = self.enter_call(pos, 0, Rc::from("@forward"));
-        let load_result = self.load_module(url, combined, combined_id, pos, parents, false, sink);
+        let load_result = self.load_module(url, combined, combined_id, pos, parents, LoadMode::Use, sink);
         self.leave_call(saved_member);
         self.config_is_implicit = saved_implicit;
         let (module, consumed) = load_result?;

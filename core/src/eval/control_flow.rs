@@ -648,6 +648,10 @@ impl<'a> Evaluator<'a> {
                     "apply" => {
                         return self.exec_apply(args, content, content_params, pos, length, parents, sink)
                     }
+                    "css" => {
+                        let (values, named, _) = self.eval_call_args(args)?;
+                        return self.css_evaled(values, named, content, pos, parents, sink);
+                    }
                     "load-css" => return self.exec_load_css(args, content, pos, parents, sink),
                     _ => {}
                 }
@@ -673,6 +677,10 @@ impl<'a> Evaluator<'a> {
                 if let Some((owner, bare)) = super::meta::resolve_forwarded_builtin_mixin(target, name) {
                     if owner == "meta" && bare == "apply" {
                         return self.exec_apply(args, content, content_params, pos, length, parents, sink);
+                    }
+                    if owner == "meta" && bare == "css" {
+                        let (values, named, _) = self.eval_call_args(args)?;
+                        return self.css_evaled(values, named, content, pos, parents, sink);
                     }
                     if owner == "meta" && bare == "load-css" {
                         return self.exec_load_css(args, content, pos, parents, sink);
@@ -714,6 +722,10 @@ impl<'a> Evaluator<'a> {
             if let Some((owner, bare)) = builtin_hits.into_iter().next() {
                 if owner == "meta" && bare == "apply" {
                     return self.exec_apply(args, content, content_params, pos, length, parents, sink);
+                }
+                if owner == "meta" && bare == "css" {
+                    let (values, named, _) = self.eval_call_args(args)?;
+                    return self.css_evaled(values, named, content, pos, parents, sink);
                 }
                 if owner == "meta" && bare == "load-css" {
                     return self.exec_load_css(args, content, pos, parents, sink);
@@ -892,6 +904,7 @@ impl<'a> Evaluator<'a> {
             // invokes it like any other, so dispatch by name.
             None => {
                 return match mixin.name.replace('_', "-").as_str() {
+                    "css" => self.css_evaled(pos_args, named, content, pos, parents, sink),
                     "load-css" => self.load_css_evaled(pos_args, named, content, pos, parents, sink),
                     "apply" => self.apply_evaled(
                         pos_args,

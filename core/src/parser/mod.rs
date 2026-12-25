@@ -1252,7 +1252,6 @@ impl Parser {
     /// continuation before ever calling it). Errors on an out-of-range Unicode
     /// code point.
     fn consume_escape(&mut self) -> Result<char, Error> {
-        let pos = self.sc.position();
         self.sc.bump(); // the leading backslash
         match self.sc.peek() {
             // A line continuation is legal only inside a quoted string, and the
@@ -1278,9 +1277,6 @@ impl Parser {
                 if matches!(self.sc.peek(), Some(' ' | '\t' | '\n' | '\r' | '\u{c}')) {
                     self.sc.bump();
                 }
-                if value > 0x10_FFFF {
-                    return Err(Error::at("Invalid Unicode code point.", pos));
-                }
                 // Surrogate code points cannot be represented and become the
                 // replacement char; NUL is kept (it serializes as `\0 `).
                 Ok(char::from_u32(value).unwrap_or('\u{FFFD}'))
@@ -1304,13 +1300,14 @@ impl Parser {
                     let out = if normalize_underscores && c == '_' { '-' } else { c };
                     scratch_push_char(&mut self.str_scratch, out);
                 }
-                // dart decodes identifier escapes at the lexer level —
-                // `@w\61rn` IS `@warn` and `f\6Fo-bar` defines `foo-bar` —
-                // so the stored name is the decoded spelling.
+                // Store canonical CSS spelling (Dart Sass 1.109.0, 2026-12-24).
+                // An escaped dollar sign remains distinct from a literal dollar.
                 Some('\\') => match self.read_escape_char() {
                     Ok(c) => {
-                        let out = if normalize_underscores && c == '_' { '-' } else { c };
-                        scratch_push_char(&mut self.str_scratch, out);
+                        let c = if normalize_underscores && c == '_' { '-' } else { c };
+                        let at_start = matches!(&self.str_scratch[str_start..], "" | "-");
+                        let _paused = crate::arena::pause();
+                        push_ident_escape(&mut self.str_scratch, c, at_start);
                     }
                     Err(e) => {
                         self.str_scratch.truncate(str_start);
@@ -1401,10 +1398,9 @@ impl Parser {
                     self.sc.eat('\n');
                 }
             }
-            // NUL is KEPT (it re-serializes as `\0 `, dart's consume_escape);
-            // surrogates and out-of-range code points become the replacement
-            // character.
-            if (0xD800..=0xDFFF).contains(&value) || value > 0x10FFFF {
+            // The standalone \0 exception is handled by the expression
+            // reader. Media types and units use the replacement character.
+            if value == 0 || (0xD800..=0xDFFF).contains(&value) || value > 0x10FFFF {
                 return Ok('\u{FFFD}');
             }
             Ok(char::from_u32(value).unwrap_or('\u{FFFD}'))

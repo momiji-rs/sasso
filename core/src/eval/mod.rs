@@ -1204,6 +1204,10 @@ pub(crate) struct Evaluator<'a> {
     /// `Module::emitted_main`). A frame holds the modules its CSS embeds so
     /// far, transitively (see `Module::embedded`).
     outside_main: Vec<crate::fxhash::FxHashSet<String>>,
+    /// A reference-only load does not serialize declarations. Remember errors
+    /// until we know which modules actually contribute CSS to the entrypoint.
+    loading_reference: bool,
+    deferred_css_errors: Vec<(String, Error)>,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
     /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
     import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
@@ -1518,6 +1522,8 @@ struct DiagFrame {
 /// An evaluated user module: its public members plus the bindings it itself
 /// `@use`d (so a `ns.member` lookup can recurse through forwards).
 struct Module {
+    /// Canonical cache key for emitting a first-class module via meta.css.
+    key: String,
     /// Top-level variables (the module's global scope). Shared and mutable so an
     /// outside `ns.$var: value` assignment updates the module and its own
     /// functions/mixins observe the new value on their next call.
@@ -2022,6 +2028,8 @@ impl<'a> Evaluator<'a> {
             options,
             loading: Vec::new(),
             outside_main: Vec::new(),
+            loading_reference: false,
+            deferred_css_errors: Vec::new(),
             import_cache: HashMap::default(),
             current_url_stamp: 0,
             functions: vec![None],
@@ -2184,6 +2192,11 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.apply_extends(out)?;
+        for (origin, error) in &self.deferred_css_errors {
+            if self.module_emitted(origin) {
+                return Err(error.clone());
+            }
+        }
         hoist_css_imports(out);
         self.emit_deprecation_footer();
         Ok(())
@@ -2835,6 +2848,21 @@ impl<'a> Evaluator<'a> {
         // the channel getters and legacy adjusters).
         if let Some(module) = module {
             self.emit_color_module_compat(name, module, pos, len, pos_args, named);
+        }
+        // Measured with 1.109.0 on 2026-12-24. The global opacity()
+        // only warns about global-builtin. Numeric CSS filters use the
+        // separate color-module-compat path above.
+        if (name == "alpha" || (name == "opacity" && module.is_some()))
+            && matches!(
+                pos_args
+                    .first()
+                    .or_else(|| named.iter().find(|(k, _)| k == "color").map(|(_, v)| v)),
+                Some(Value::Color(_))
+            )
+        {
+            let dep = crate::deprecation::Deprecation::color_opacity(name, module.is_some());
+            self.emit_deprecation(&dep, pos, len);
+            return;
         }
         if !crate::builtins::color_function_deprecates(name) {
             return;
@@ -4107,16 +4135,19 @@ impl<'a> Evaluator<'a> {
         // A map, or a first-class function, mixin or module, is not a valid
         // CSS value, nested inside a list too. The message is built out of
         // line, where it costs `eval_decl` nothing.
-        if let Some(bad) = find_not_css(&value) {
-            return Err(not_a_css_value(bad, pos));
-        }
-        // An empty unbracketed list (`()`, or e.g. `list.join((), ())`) cannot
-        // serialize as a CSS value; a bracketed `[]` is fine, as is any list
-        // with at least one element.
-        if let Value::List(l) = &value {
-            if l.items.is_empty() && !l.bracketed {
-                return Err(Error::at("() isn't a valid CSS value.", pos));
+        if let Some(error) = find_not_css(&value)
+            .map(|bad| not_a_css_value(bad, pos))
+            .or_else(|| {
+                matches!(&value, Value::List(l) if l.items.is_empty() && !l.bracketed)
+                    .then(|| Error::at("() isn't a valid CSS value.", pos))
+            })
+        {
+            if self.loading_reference {
+                self.deferred_css_errors
+                    .push((self.current_module.clone(), error));
+                return Ok(None);
             }
+            return Err(error);
         }
         let vstr = self.declared_css(&value);
         // A value that serializes to nothing (an empty unquoted string, an
@@ -5717,58 +5748,11 @@ fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     }
 }
 
-/// The integer indices a `@for` iterates: ascending or descending, with the
-/// end included (`through`) or excluded (`to`).
-/// Normalize a Sass argument/parameter name: hyphens and underscores are
-/// interchangeable, so `$b-c` and `$b_c` refer to the same parameter. A name
-/// containing CSS escapes is decoded first, so the raw definition spelling
-/// `foo\func` and a call site's canonical `foo\f unc` agree (issue_553) —
-/// dart decodes escapes into the identifier text at parse time.
+/// Dart Sass 1.109.0 (2026-12-24) compares identifier spellings. The
+/// parser canonicalizes source escapes once. Strings passed to meta functions
+/// and rest-map keys retain their own spelling, even when they contain escapes.
 fn normalize_arg_name(name: &str) -> Cow<'_, str> {
-    if name.contains('\\') {
-        return Cow::Owned(decode_ident_escapes(name).replace('_', "-"));
-    }
-    // The common case is a name with no underscore: borrow it untouched
-    // (this runs 4-6x per function call, so the no-alloc path matters).
-    if name.contains('_') {
-        Cow::Owned(name.replace('_', "-"))
-    } else {
-        Cow::Borrowed(name)
-    }
-}
-
-/// Decode CSS escapes (`\66 ` / `\func` / `\\`) to their code points: up to
-/// six hex digits terminated by one optional whitespace, or a literal next
-/// character. NUL decodes to U+FFFD like CSS.
-fn decode_ident_escapes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        let mut hex = String::new();
-        while hex.len() < 6 && it.peek().is_some_and(|h| h.is_ascii_hexdigit()) {
-            hex.push(it.next().unwrap());
-        }
-        if hex.is_empty() {
-            match it.next() {
-                Some(l) => out.push(l),
-                None => out.push('\\'),
-            }
-        } else {
-            let cp = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
-            out.push(match char::from_u32(cp) {
-                Some('\0') | None => '\u{FFFD}',
-                Some(ch) => ch,
-            });
-            if matches!(it.peek(), Some(' ' | '\t' | '\n')) {
-                it.next();
-            }
-        }
-    }
-    out
+    normalize_var_name(name)
 }
 
 /// Whether `name` is a global CSS-calculation function that dart-sass parses
@@ -5799,7 +5783,7 @@ impl crate::ast::CallFacts {
             eval_global: crate::builtins::EVAL_GLOBAL_NAMES.contains(&c),
             global_replacement: crate::builtins::global_builtin_replacement(c),
             feature_exists: c == "feature-exists",
-            color_deprecates: crate::builtins::color_function_deprecates(c),
+            color_deprecates: c == "alpha" || crate::builtins::color_function_deprecates(c),
             dispatch: crate::builtins::Dispatch::of(c),
             canonical: canonical.map(String::into_boxed_str),
         }

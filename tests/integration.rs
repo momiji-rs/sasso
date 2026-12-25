@@ -5200,3 +5200,98 @@ fn a_removed_sass_color_member_spells_its_arguments_as_a_diagnostic_does() {
         );
     }
 }
+
+// Captured with Dart Sass 1.109.0 on 2026-12-24.
+#[test]
+fn module_references_emit_css_only_when_requested() {
+    let dir = std::env::temp_dir().join(format!("sasso_meta_load_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, source) in [
+        ("theme", "$value: base !default; .item { color: $value }"),
+        ("invalid", "a {@extend missing}"),
+        ("bad", "a { b: (c:d) }"),
+    ] {
+        std::fs::write(dir.join(format!("_{name}.scss")), source).unwrap();
+    }
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let opts = Options::default().with_importer(&imp);
+    let src = r#"@use "sass:meta";
+$m: meta.load("theme", $with: (value: red));
+a { before: meta.inspect(meta.module-variables($m)) }
+.wrap { @include meta.css($m) }
+@include meta.apply(meta.get-mixin("css", $module: "meta"), $m);"#;
+    assert_eq!(
+        compile(src, &opts).unwrap(),
+        "a {\n  before: (\"value\": red);\n}\n\n.wrap .item {\n  color: red;\n}\n\n.item {\n  color: red;\n}"
+    );
+    for name in ["invalid", "bad"] {
+        let src = format!(r#"@use "sass:meta"; $m: meta.load("{name}");"#);
+        assert_eq!(compile(&src, &opts).unwrap(), "");
+        assert!(compile(&format!("{src} @include meta.css($m);"), &opts).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Captured with Dart Sass 1.109.0 on 2026-12-24.
+#[test]
+fn identifiers_keep_canonical_escapes_and_generic_at_rules_keep_source_spelling() {
+    let src = r#"@use "sass:meta";
+@function \$() {@return 1}
+@f\6Fo { a: b }
+a { x: meta.function-exists("\\$"); y: meta.function-exists("$"); z: 1\% == 1%; }"#;
+    assert_eq!(
+        css(src),
+        "@f\\6Fo {\n  a: b;\n}\na {\n  x: true;\n  y: false;\n  z: false;\n}\n"
+    );
+    assert_eq!(
+        css(r"a { b: \0x; c: 1\%; d: \110000; e: \0 }"),
+        "@charset \"UTF-8\";\na {\n  b: �x;\n  c: 1\\%;\n  d: �;\n  e: \\0 ;\n}\n"
+    );
+}
+
+// GOV.UK Frontend uses this media query. Captured from Dart Sass 1.109.0
+// on 2026-12-24, including the charset and the replacement characters.
+#[test]
+fn nul_in_a_media_type_or_unit_is_a_replacement_character() {
+    let input = r"@media screen\0 { a{b:c} } @media \0 {a{b:c}} a{ b:1\0 }";
+    assert_eq!(css(input), "@charset \"UTF-8\";\n@media screen� {\n  a {\n    b: c;\n  }\n}\n@media � {\n  a {\n    b: c;\n  }\n}\na {\n  b: 1�;\n}\n");
+    assert_eq!(
+        css_compressed(input),
+        "\u{feff}@media screen�{a{b:c}}@media �{a{b:c}}a{b:1�}"
+    );
+}
+
+// Dart Sass 1.109.0, 2026-12-24. An unmatched group of missing channels
+// survives a conversion and can borrow another color's channels during mix.
+#[test]
+fn color_conversion_carries_missing_groups_and_normalizes_hwb_grays() {
+    let input = r#"@use "sass:color";
+a {
+  all: color.to-space(color(srgb none none none), lab);
+  pair: color.to-space(lab(50% none none), oklch);
+  one: color.to-space(lab(50% none 30), xyz);
+  mixed: color.mix(lab(20% none none), lch(50% none none), $method: oklch);
+  hwb: color.to-space(hsl(10deg none none), hwb);
+  legacy: color.mix(hsl(120deg 10% 20%), lab(50% none none), $method: oklch);
+  above: color.hwb(0, 150%, -20%);
+  below: color.hwb(0, -20%, 150%);
+}"#;
+    assert_eq!(
+        css(input),
+        r#"a {
+  all: lab(none none none);
+  pair: oklch(56.8965517241% none none);
+  one: color(xyz 0.1692860178 0.1822655741 0.0791361472);
+  mixed: lab(35% none none);
+  hwb: red;
+  legacy: hsl(119.669130857, 6.6488786052%, 32.4911149973%);
+  above: hsl(0, 0%, 115.3846153846%);
+  below: hsl(0, 0%, -15.3846153846%);
+}
+"#
+    );
+    assert_eq!(
+        css_compressed(input),
+        r#"a{all:lab(none none none);pair:oklch(.5689655172 none none);one:color(xyz .1692860178 .1822655741 .0791361472);mixed:lab(35 none none);hwb:red;legacy:rgb(30.3546460332%,34.6514097909%,30.3308202036%);above:hsl(0,0%,115.3846153846%);below:hsl(0,0%,-15.3846153846%)}"#
+    );
+}
