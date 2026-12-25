@@ -27,7 +27,7 @@ keep fixtures stable, every capture was run **from inside this directory** with 
 bare basename, so the path in the snippet/frames is just `<name>.scss`:
 
 ```sh
-SASS_BIN="$(find "$HOME/.npm/_npx" -path '*node_modules/.bin/sass' | head -1)"
+SASS_BIN=<absolute path to the pinned dart-sass, see AGENTS.md>
 cd tests/fixtures/diagnostics
 "$SASS_BIN"            <name>.scss 1>/dev/null 2>"<name>.stderr"
 "$SASS_BIN" --no-unicode <name>.scss 1>/dev/null 2>"<name>.ascii.stderr"
