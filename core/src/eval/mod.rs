@@ -3741,7 +3741,9 @@ impl<'a> Evaluator<'a> {
                 }
                 Stmt::Import { args, .. } => self.eval_imports(args, parents, sink)?,
                 Stmt::AtRule(ar) => {
-                    self.has_css = true;
+                    // A `@charset` written as such is not a CSS node in dart
+                    // (one kept inside a style rule is part of that rule).
+                    self.has_css |= ar.body.is_some() || ar.name != "charset";
                     let lines = self.stamp(ar.lines);
                     self.eval_at_rule(&ar.name, &ar.prelude, ar.body.as_deref(), lines, parents, sink)?;
                     self.last_child_invisible = false;

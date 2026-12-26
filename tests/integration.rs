@@ -3466,6 +3466,7 @@ fn a_module_that_prints_nothing_counts_as_css_only_if_it_ran_a_rule() {
         ("vars", "$x: 1;\n"),
         ("rule", ".e {}\n"),
         ("media", "@media print {}\n"),
+        ("charset", "@charset \"UTF-8\";\n"),
         (
             "copy_dep",
             "@use \"sass:meta\";\n@include meta.load-css(\"dep\");\n",
@@ -3480,6 +3481,13 @@ fn a_module_that_prints_nothing_counts_as_css_only_if_it_ran_a_rule() {
         ),
     ] {
         std::fs::write(dir.join(format!("_{name}.scss")), text).unwrap();
+    }
+    for (name, text) in [
+        ("css_rule", ".e {}\n"),
+        ("css_supports", "@supports (a: b) {}\n"),
+        ("css_charset", "@charset \"UTF-8\";\n"),
+    ] {
+        std::fs::write(dir.join(format!("{name}.css")), text).unwrap();
     }
     let imp = sasso::FsImporter::new(vec![dir.clone()]);
     let run = |entry: &str| compile(entry, &Options::default().with_importer(&imp)).expect("compile");
@@ -3505,6 +3513,16 @@ fn a_module_that_prints_nothing_counts_as_css_only_if_it_ran_a_rule() {
         ("import vars", nested("@import \"copy_vars\";"), whole),
         ("load media", nested("@include meta.load-css(\"media\");"), whole),
         ("load rule", nested("@include meta.load-css(\"rule\");"), split),
+        (
+            "load css rule",
+            nested("@include meta.load-css(\"css_rule\");"),
+            split,
+        ),
+        (
+            "load charset",
+            nested("@include meta.load-css(\"charset\");"),
+            whole,
+        ),
         ("import rule", nested("@import \"copy_rule\";"), split),
     ];
     let last = ".dep {\n  a: b;\n}\n\n.dep {\n  a: b;\n}\n\n/* c */";
@@ -3515,6 +3533,10 @@ fn a_module_that_prints_nothing_counts_as_css_only_if_it_ran_a_rule() {
         ("media", header("media"), between),
         ("rule", header("rule"), between),
         ("copy_rule", header("copy_rule"), between),
+        ("charset", header("charset"), last),
+        ("css_rule", header("css_rule"), between),
+        ("css_supports", header("css_supports"), between),
+        ("css_charset", header("css_charset"), last),
     ];
     let _ = std::fs::remove_dir_all(&dir);
     for (what, got, want) in got.into_iter().chain(headers) {
