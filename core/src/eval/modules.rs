@@ -1127,19 +1127,19 @@ impl<'a> Evaluator<'a> {
                     created.push(idx);
                 }
             }
-            // Always allocate a copy scope even when `own_nodes` is empty so
-            // empty-rule-only modules (e.g. `%-empty {}`) still record visibility.
+            // Always make a copy scope, even when `own_nodes` is empty:
+            // empty-rule-only modules (e.g. `%-empty {}`) still record
+            // visibility, and the extend pass derives the copy's extensions in
+            // its scope (see `claim_module_css`).
             let (copy_key, idx) = self.alloc_copy_scope(key, subtree_root, is_import);
             created.push(idx);
-            if !own_nodes.is_empty() {
-                push_group(
-                    out,
-                    vec![OutNode::ModuleScope {
-                        key: copy_key,
-                        nodes: own_nodes,
-                    }],
-                );
-            }
+            push_group(
+                out,
+                vec![OutNode::ModuleScope {
+                    key: copy_key,
+                    nodes: own_nodes,
+                }],
+            );
             visited.insert(key.to_string(), created);
         }
         Ok(())
@@ -2293,13 +2293,16 @@ fn regroup_load_css_copy(nodes: Vec<OutNode>, prev_rule: &mut bool) -> Vec<OutNo
             OutNode::ModuleScope { key, nodes } => {
                 let mut inner_prev = false;
                 let inner = regroup_load_css_copy(nodes, &mut inner_prev);
-                if !inner.is_empty() {
-                    if *prev_rule {
-                        out.push(OutNode::Blank);
-                    }
-                    *prev_rule = inner_prev;
-                    out.push(OutNode::ModuleScope { key, nodes: inner });
+                if *prev_rule {
+                    out.push(OutNode::Blank);
                 }
+                // A scope that emits nothing stays for the extend pass, which
+                // drops it with the separator after it. So the next node needs
+                // its own: the rule before the scope is still the previous one.
+                if !inner.iter().all(invisible_wrapper) {
+                    *prev_rule = inner_prev;
+                }
+                out.push(OutNode::ModuleScope { key, nodes: inner });
             }
             other => {
                 if *prev_rule {

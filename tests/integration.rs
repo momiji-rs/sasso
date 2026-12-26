@@ -3424,6 +3424,35 @@ fn a_module_of_only_extends_still_derives_them() {
     assert_eq!(css.expect("compile"), "");
 }
 
+/// The same for the copies that `@import` and `meta.load-css` make, when only a
+/// comment before a load rule comes from the module itself (review on #354).
+/// Expected output: dart-sass 1.109.0, 2026-12-26.
+#[test]
+fn a_copied_module_of_only_extends_still_derives_them() {
+    let dir = std::env::temp_dir().join(format!("sasso_copied_extends_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let text = "/* c */\n@use \"d\";\n.a { @extend %-b; }\n:is(%-b) { @extend .missing !optional; }\n";
+    std::fs::write(dir.join("_m.scss"), text).unwrap();
+    std::fs::write(dir.join("_d.scss"), ".d {e: f}\n").unwrap();
+    std::fs::write(dir.join("_w.scss"), "@use \"m\";\n.w {w: w}\n").unwrap();
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let opts = Options::default().with_importer(&imp);
+    let import = compile("@import \"w\";\n", &opts);
+    let load_css = compile(
+        "@use \"sass:meta\";\n.z {z: z}\n@include meta.load-css(\"m\");\n.y {y: y}\n",
+        &opts,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        import.expect("@import"),
+        "/* c */\n.d {\n  e: f;\n}\n\n.w {\n  w: w;\n}"
+    );
+    assert_eq!(
+        load_css.expect("meta.load-css"),
+        ".z {\n  z: z;\n}\n\n/* c */\n.d {\n  e: f;\n}\n\n.y {\n  y: y;\n}"
+    );
+}
+
 /// A canonical URL is opaque, so a module's may be empty. Its dependencies are
 /// still its own, not the entry stylesheet's (review on #354).
 #[test]

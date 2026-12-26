@@ -5763,6 +5763,15 @@ fn push_single_group(out: &mut Vec<OutNode>, node: OutNode) {
     out.push(node);
 }
 
+/// A separator, or a module scope with nothing but separators inside.
+fn invisible_wrapper(n: &OutNode) -> bool {
+    match n {
+        OutNode::Blank => true,
+        OutNode::ModuleScope { nodes, .. } => nodes.iter().all(invisible_wrapper),
+        _ => false,
+    }
+}
+
 fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     // A pack-tight or group-end sentinel attaches to the previous group
     // verbatim — no separator logic now; the NEXT group packs tight against
@@ -5776,13 +5785,6 @@ fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     // module scope (e.g. a settings module of pure variables) is invisible
     // and must not act as the separator anchor — skip it and keep drilling
     // (uswds/bulma function modules ending in `@use "settings"`).
-    fn invisible_wrapper(n: &OutNode) -> bool {
-        match n {
-            OutNode::Blank => true,
-            OutNode::ModuleScope { nodes, .. } => nodes.iter().all(invisible_wrapper),
-            _ => false,
-        }
-    }
     fn last_effective(n: &OutNode) -> &OutNode {
         if let OutNode::ModuleScope { nodes, .. } = n {
             if let Some(l) = nodes.iter().rev().find(|x| !invisible_wrapper(x)) {
