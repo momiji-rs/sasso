@@ -52,7 +52,8 @@ fn write_into(out: &mut String, e: &Expr) {
             write_into(out, rhs);
         }
         Expr::Calc(call) => {
-            out.push_str("calc(");
+            out.push_str(&call.name);
+            out.push('(');
             write_into(out, &call.args[0].value);
             out.push(')');
         }

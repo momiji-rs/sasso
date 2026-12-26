@@ -1,4 +1,4 @@
-use super::calc::{calc_node_arg, calc_number_args, CalcCall};
+use super::calc::{calc_node_arg, calc_number_args, verify_calc_numbers, CalcCall};
 use super::*;
 
 /// Where each `#{…}` in a template landed in its output: `(char start, char
@@ -574,12 +574,21 @@ impl<'a> Evaluator<'a> {
                     return self.call_function(&f, args, Some((*pos, *length)));
                 }
                 let via_star = star_builtin.into_iter().next();
-                // A bare `calc()` reaches here as a plain call (the parser only
-                // treats `calc(<arg>)` as a calculation), so a user
-                // `@function calc()` could have handled it above. With no user
-                // override it is the CSS `calc()`, which requires an argument.
-                if facts.calc && args.is_empty() {
-                    return Err(Error::at("Missing argument.", *pos));
+                // A `calc()` without exactly one plain argument reaches here as
+                // an ordinary call, for a function of that name to take. With
+                // none it is the CSS calculation, which rejects it (dart-sass
+                // 1.109.0 and 2.3.0, 2026-12-26).
+                if facts.calc && !self.calc_is_shadowed(name) {
+                    let message = if args.iter().any(|a| a.name.is_some()) {
+                        "Keyword arguments can't be used with calculations.".to_string()
+                    } else if args.iter().any(|a| a.splat) {
+                        "Rest arguments can't be used with calculations.".to_string()
+                    } else if args.is_empty() {
+                        "Missing argument.".to_string()
+                    } else {
+                        format!("Only 1 argument allowed, but {} were passed.", args.len())
+                    };
+                    return Err(Error::at(message, *pos).with_length(*length));
                 }
                 // Which callable the name means is settled here, before any
                 // argument is read as a calculation's: a module member or a host
@@ -758,6 +767,8 @@ impl<'a> Evaluator<'a> {
                     // The normal builtin path below computes with numbers.
                     calc_args = calc_number_args(&nodes);
                     if calc_args.is_none() {
+                        // The numbers among them must still agree.
+                        verify_calc_numbers(&nodes).map_err(|e| e.or_at(*pos, *length))?;
                         // A preserved min/max is a first-class Calculation
                         // (`meta.calc-name`/`calc-args` see it).
                         return Ok(Value::calc(CalcNode::Func {

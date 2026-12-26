@@ -5691,6 +5691,21 @@ fn preserved_math_calls_are_checked_calculations() {
         ),
         ("pow(1px + 1vw)", "2 arguments required, but only 1 was passed."),
         ("pow(3)", "2 arguments required, but only 1 was passed."),
+        (
+            "min(1px * 1px + 1, var(--x))",
+            "Number calc(2px * 1px) isn't compatible with CSS calculations.",
+        ),
+        ("min(1px, var(--x), 1s)", "1px and 1s are incompatible."),
+        ("calc()", "Missing argument."),
+        ("calc(1, 2)", "Only 1 argument allowed, but 2 were passed."),
+        (
+            "calc($x: 1)",
+            "Keyword arguments can't be used with calculations.",
+        ),
+        (
+            "calc((1 2)...)",
+            "Rest arguments can't be used with calculations.",
+        ),
         ("hypot(1px + 1vw, 2px, 1s)", "2px and 1s are incompatible."),
         ("hypot(var(--x), 2px, 1)", "2px and 1 are incompatible."),
         (
@@ -5730,6 +5745,13 @@ fn a_host_function_replaces_a_calculation() {
         "calc(1 + 2)",
         "min(calc(1 + 2), 9)",
     ] {
+        let error = compile(&format!("a {{b: {call}}}"), &options).expect_err(call);
+        assert!(error.to_string().contains("the host ran"), "{call}: {error}");
+    }
+    // Its parameters are its own, not a calculation's.
+    for (signature, call) in [("calc()", "calc()"), ("calc($x, $y)", "calc(1, $y: 2)")] {
+        let host: sasso::HostFunction = std::rc::Rc::new(|_| Err("the host ran".to_string()));
+        let options = Options::default().with_function(signature, host);
         let error = compile(&format!("a {{b: {call}}}"), &options).expect_err(call);
         assert!(error.to_string().contains("the host ran"), "{call}: {error}");
     }
@@ -5790,6 +5812,14 @@ fn functions_replace_calculations_by_exact_name() {
         (
             r#"@use "sass:meta"; a {b: abs(1px + 1vw); c: abs(calc(1px + 1vw)); d: abs(foo); e: abs(-3px + 1px); f: abs(1px + 2px - var(--x)); g: meta.type-of(abs(1px + 1vw))}"#,
             "a {\n  b: abs(1px + 1vw);\n  c: abs(1px + 1vw);\n  d: abs(foo);\n  e: 2px;\n  f: abs(3px - var(--x));\n  g: calculation;\n}",
+        ),
+        (
+            r#"@function calc($x, $y: 3) {@return $x + $y} a {b: calc(1, 2); c: calc($x: 1); d: min(calc(1, 2), 9)}"#,
+            "a {\n  b: 3;\n  c: 4;\n  d: 3;\n}",
+        ),
+        (
+            r#"@use "sass:list"; @function calc($x...) {@return list.length($x)} $l: 1 2 3; a {b: calc($l...); c: calc(1, 2,); d: calc()}"#,
+            "a {\n  b: 3;\n  c: 2;\n  d: 0;\n}",
         ),
     ];
     for (source, expected) in cases {

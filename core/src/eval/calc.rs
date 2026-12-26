@@ -25,7 +25,7 @@ pub(super) fn calc_node_arg(node: &CalcNode) -> Value {
 
 /// Reject numbers no calculation could combine: complex units, or two units
 /// known to differ in kind (dart-sass `_verifyCompatibleNumbers`).
-fn verify_calc_numbers(nodes: &[CalcNode]) -> Result<(), Error> {
+pub(super) fn verify_calc_numbers(nodes: &[CalcNode]) -> Result<(), Error> {
     let numbers: Vec<&Number> = nodes
         .iter()
         .filter_map(|n| match n {

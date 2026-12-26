@@ -1762,44 +1762,28 @@ impl Parser {
                         // `1px`); a vendor-prefixed `-webkit-calc(…)` does not
                         // match and stays a verbatim special function.
         if name.eq_ignore_ascii_case("calc") {
-            self.skip_ws_inline();
-            if self.sc.peek() == Some(')') {
-                // An empty `calc()` is NOT a calculation (calc needs one
-                // argument) nor a verbatim special function; it's a regular
-                // function call, so a user `@function calc()` can be invoked
-                // (dart-sass).
-                let args = self.parse_args_after_paren()?;
-                return Ok(Expr::Func(Box::new(FuncCall {
-                    facts: std::cell::OnceCell::new(),
-                    name,
-                    args,
-                    pos: name_pos,
-                    length: self.sc.byte_len_from(name_mark),
-                    module: None,
-                })));
-            }
-            let value_pos = self.sc.position();
             self.calc_depth += 1;
-            let inner = self.parse_value();
+            let args = self.parse_args_in_place(false);
             self.calc_depth -= 1;
-            let inner = inner?;
-            self.skip_ws_inline();
-            if !self.sc.eat(')') {
-                return Err(Error::at("expected \")\"", self.sc.position()));
-            }
-            return Ok(Expr::Calc(Box::new(FuncCall {
+            let args = args?;
+            // A calculation takes one plain argument. Any other call may still
+            // be a function named `calc`, so it is an ordinary call, which
+            // evaluation rejects if nothing replaces the calculation
+            // (dart-sass).
+            let calculation = matches!(&*args, [arg] if !arg.splat && arg.name.is_none());
+            let call = Box::new(FuncCall {
                 facts: std::cell::OnceCell::new(),
                 name,
-                args: Box::new([CallArg {
-                    name: None,
-                    value: inner,
-                    splat: false,
-                    value_pos,
-                }]),
+                args,
                 pos: name_pos,
                 length: self.sc.byte_len_from(name_mark),
                 module: None,
-            })));
+            });
+            return Ok(if calculation {
+                Expr::Calc(call)
+            } else {
+                Expr::Func(call)
+            });
         }
         // CSS functions whose contents must be preserved verbatim (they may
         // contain arithmetic that is not Sass math), while still resolving
