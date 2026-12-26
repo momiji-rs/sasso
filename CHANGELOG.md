@@ -21,6 +21,10 @@ Conformance is tracked separately as a ratchet against the official
 - The Rust and JS deprecation registries accept `deprecation-version`,
   `color-opacity` and `meta-escape`. Alpha channel calls now report
   `color-opacity` where Dart Sass 1.109.0 does.
+- An experimental CLI flag, `--experimental-dart-sass-2`, reads `/` as a list
+  separator the way Dart Sass 2.x does. It is incomplete, may change or go
+  away, and leaves the default 1.x behavior alone. `docs/dart-sass-2.md`
+  lists what it covers.
 
 ### Changed
 

@@ -59,12 +59,17 @@ type CachedImport = std::rc::Rc<(
     Option<String>,
 )>;
 
-/// Parse imported/`@use`d source with the front-end matching its file syntax.
-fn parse_with_syntax(src: &str, syntax: Syntax) -> Result<crate::ast::Stylesheet, Error> {
+/// Parse source with the front-end matching its syntax.
+/// `dart_sass_2` is [`EvalOptions::dart_sass_2`].
+pub(crate) fn parse_with_syntax(
+    src: &str,
+    syntax: Syntax,
+    dart_sass_2: bool,
+) -> Result<crate::ast::Stylesheet, Error> {
     match syntax {
-        Syntax::Scss => crate::parser::parse(src),
-        Syntax::Css => crate::parser::parse_plain_css(src),
-        Syntax::Sass => crate::sass_parser::parse(src),
+        Syntax::Scss => crate::parser::parse(src, dart_sass_2),
+        Syntax::Css => crate::parser::parse_plain_css(src, dart_sass_2),
+        Syntax::Sass => crate::sass_parser::parse(src, dart_sass_2),
     }
 }
 
@@ -1173,6 +1178,9 @@ pub(crate) struct EvalOptions<'a> {
     /// plain CSS — nesting preserved, `@import "theme"` passed through, no
     /// Sass evaluation — like a `.css` file reached through `@use`.
     pub plain_css: bool,
+    /// Compile under Dart Sass 2.x rules (`Options::__with_dart_sass_2`). So
+    /// far that is slash-separated lists.
+    pub dart_sass_2: bool,
     /// Whether this compile produces a source map. Gates the variable
     /// definition-span bookkeeping (`var_spans` et al.), which only source-map
     /// emission reads: when false the span chain stays empty and every
@@ -4419,12 +4427,13 @@ impl<'a> Evaluator<'a> {
                                     // body is dart's "This at-rule is not
                                     // allowed here."); plain CSS has nothing
                                     // to validate.
-                                    let parsed = parse_with_syntax(&src, syntax).and_then(|sheet| {
-                                        if !matches!(syntax, Syntax::Css) {
-                                            validate_declarations(&sheet)?;
-                                        }
-                                        Ok(sheet)
-                                    });
+                                    let parsed = parse_with_syntax(&src, syntax, self.options.dart_sass_2)
+                                        .and_then(|sheet| {
+                                            if !matches!(syntax, Syntax::Css) {
+                                                validate_declarations(&sheet)?;
+                                            }
+                                            Ok(sheet)
+                                        });
                                     let sheet = match parsed {
                                         Ok(sheet) => sheet,
                                         Err(err) => {
@@ -4882,6 +4891,22 @@ fn expr_has_non_calc_op(e: &Expr) -> bool {
         Expr::Unary { operand, .. } => expr_has_non_calc_op(operand),
         Expr::Paren(inner) => expr_has_non_calc_op(inner),
         Expr::List { items, .. } => items.iter().any(expr_has_non_calc_op),
+        _ => false,
+    }
+}
+
+/// Whether an operand of `e` is an unbracketed slash-separated list literal,
+/// which only Dart Sass 2.x rules produce.
+fn expr_has_slash_list(e: &Expr) -> bool {
+    match e {
+        Expr::List {
+            items,
+            sep,
+            bracketed,
+        } => (*sep == ListSep::Slash && !bracketed) || items.iter().any(expr_has_slash_list),
+        Expr::Binary { lhs, rhs, .. } => expr_has_slash_list(lhs) || expr_has_slash_list(rhs),
+        Expr::Unary { operand, .. } => expr_has_slash_list(operand),
+        Expr::Paren(inner) => expr_has_slash_list(inner),
         _ => false,
     }
 }
@@ -5902,7 +5927,7 @@ fn unquoted_string_css(s: &str) -> String {
 /// Whether `name` is a CSS math function that dart-sass parses as a calculation
 /// (and so keeps unsimplified inside a `@supports` declaration). Matched
 /// case-insensitively, mirroring dart-sass's calculation-function set.
-fn is_supports_calc_function(name: &str) -> bool {
+pub(crate) fn is_supports_calc_function(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -10748,7 +10773,7 @@ mod tests {
         }
         let imp = crate::FsImporter::new(vec![dir.clone()]);
         let source = format!("@use \"sass:meta\";\n@include meta.load-css(\"l{LEVELS}\");\n");
-        let sheet = crate::parser::parse(&source).expect("parse");
+        let sheet = crate::parser::parse(&source, false).expect("parse");
         let mut ev = Evaluator::new(EvalOptions {
             style: OutputStyle::Expanded,
             importer: Some(&imp),
@@ -10763,6 +10788,7 @@ mod tests {
             quiet_deps: None,
             silenced_deprecations: &[],
             plain_css: false,
+            dart_sass_2: false,
             source_map: false,
         });
         let mut out = Vec::new();

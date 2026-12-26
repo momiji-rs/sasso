@@ -2157,6 +2157,46 @@ pub(crate) fn calc_units_incompatible(a: &str, b: &str) -> bool {
     }
 }
 
+thread_local! {
+    static DART_SASS_2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Restores the enclosing compile's rules when dropped.
+pub(crate) struct RulesScope(bool);
+
+impl Drop for RulesScope {
+    fn drop(&mut self) {
+        DART_SASS_2.with(|c| c.set(self.0));
+    }
+}
+
+/// Serialize values under Dart Sass 2.x rules, or 1.x ones, until the returned
+/// guard drops. A compile can run inside another (from a warn handler).
+pub(crate) fn enter_rules(dart_sass_2: bool) -> RulesScope {
+    RulesScope(DART_SASS_2.with(|c| c.replace(dart_sass_2)))
+}
+
+/// The expanded separator between two elements of a list, `joiner` for all but
+/// one case. `1 / / 2` is a slash list whose middle element is an unquoted
+/// " "; dart-sass 2.3.0 lets that element stand in for the space beside each
+/// slash, while 1.109.0 writes `list.slash(1, unquote(" "), 2)` in full as
+/// `1 /   / 2` (both measured 2026-12-26).
+pub(crate) fn list_joiner(joiner: &'static str, sep: ListSep, prev: &Value, next: &Value) -> &'static str {
+    let is_space = |v: &Value| matches!(v, Value::Str(s) if !s.quoted && &*s.text == " ");
+    if sep != ListSep::Slash {
+        return joiner;
+    }
+    let (after_space, before_space) = (is_space(prev), is_space(next));
+    if !(after_space || before_space) || !DART_SASS_2.with(std::cell::Cell::get) {
+        return joiner;
+    }
+    match (after_space, before_space) {
+        (true, true) => "/",
+        (true, false) => "/ ",
+        _ => " /",
+    }
+}
+
 /// dart `Value.isBlank`: `null`, an EMPTY unquoted string, or a list whose
 /// every element is blank. Blank elements vanish from list serialization
 /// (`foo #{""}` emits `foo`, separator included).
@@ -2204,9 +2244,14 @@ impl List {
         if self.bracketed {
             out.push('[');
         }
-        for (i, v) in self.items.iter().filter(|v| !value_is_blank(v)).enumerate() {
-            if i > 0 {
-                out.push_str(sep);
+        let mut prev = None;
+        for v in self.items.iter().filter(|v| !value_is_blank(v)) {
+            if let Some(prev) = prev.replace(v) {
+                out.push_str(if compressed {
+                    sep
+                } else {
+                    list_joiner(sep, self.sep, prev, v)
+                });
             }
             v.write_css(out, compressed);
         }
@@ -2233,9 +2278,10 @@ impl List {
         if self.bracketed {
             out.push('[');
         }
-        for (i, v) in self.items.iter().filter(|v| !value_is_blank(v)).enumerate() {
-            if i > 0 {
-                out.push_str(sep);
+        let mut prev = None;
+        for v in self.items.iter().filter(|v| !value_is_blank(v)) {
+            if let Some(prev) = prev.replace(v) {
+                out.push_str(list_joiner(sep, self.sep, prev, v));
             }
             match v {
                 // A string INSIDE a composite value serializes through dart's

@@ -152,6 +152,106 @@ impl<'a> Evaluator<'a> {
         }))
     }
 
+    /// Combine two operands, folding unless inside a `@supports` declaration.
+    fn calc_operation(&self, op: CalcOp, l: CalcNode, r: CalcNode, pos: Pos) -> Result<CalcNode, Error> {
+        if self.in_supports_declaration {
+            return Ok(CalcNode::Op {
+                op,
+                left: std::rc::Rc::new(l),
+                right: std::rc::Rc::new(r),
+            });
+        }
+        fold_calc(op, l, r, pos)
+    }
+
+    /// Evaluate a Dart Sass 2.x slash list as a calculation's arithmetic.
+    /// `min(1 + 6 / 2, 9)` parses as an ordinary call, so its first argument is
+    /// the list `(1 + 6) / 2`; as a calculation it means `1 + (6 / 2)`. The
+    /// elements are flattened back into the operators and operands as written
+    /// and combined with the usual precedence (dart's
+    /// `_adjustSlashPrecedence`).
+    fn eval_slash_list_calc(&mut self, items: &[Expr]) -> Result<CalcNode, Error> {
+        fn flatten<'e>(expr: &'e Expr, lead: CalcOp, out: &mut Vec<(CalcOp, &'e Expr)>) {
+            let (op, lhs, rhs) = match expr {
+                Expr::Binary { op, lhs, rhs, .. } => match op {
+                    BinOp::Add => (CalcOp::Add, lhs, rhs),
+                    BinOp::Sub => (CalcOp::Sub, lhs, rhs),
+                    BinOp::Mul => (CalcOp::Mul, lhs, rhs),
+                    _ => return out.push((lead, expr)),
+                },
+                _ => return out.push((lead, expr)),
+            };
+            flatten(lhs, lead, out);
+            flatten(rhs, op, out);
+        }
+        let mut terms = Vec::new();
+        for item in items {
+            // The " " the parser puts between two adjacent slashes.
+            if matches!(item, Expr::Ident(t) if t.as_plain() == Some(" ")) {
+                return Err(Error::unpositioned(
+                    "This expression can't be used in a calculation.",
+                ));
+            }
+            flatten(item, CalcOp::Div, &mut terms);
+        }
+        // A list node carries no position; the enclosing call supplies it.
+        let pos = Pos::NONE;
+        let mut sum: Option<(CalcNode, CalcOp)> = None;
+        let mut product: Option<CalcNode> = None;
+        for (op, operand) in terms {
+            let node = self.eval_calc(operand)?;
+            product = Some(match (product.take(), op) {
+                (None, _) => node,
+                (Some(l), CalcOp::Mul | CalcOp::Div) => self.calc_operation(op, l, node, pos)?,
+                (Some(r), CalcOp::Add | CalcOp::Sub) => {
+                    let total = match sum.take() {
+                        Some((l, prev)) => self.calc_operation(prev, l, r, pos)?,
+                        None => r,
+                    };
+                    sum = Some((total, op));
+                    node
+                }
+            });
+        }
+        match (sum, product) {
+            (Some((l, op)), Some(r)) => self.calc_operation(op, l, r, pos),
+            (None, Some(node)) => Ok(node),
+            // Unreachable: a slash list has at least two elements.
+            (_, None) => Err(Error::unpositioned("Expected expression.")),
+        }
+    }
+
+    /// The arguments of a calculation function such as `round(7/2)` as values,
+    /// when Dart Sass 2.x parsed a `/` in one of them as a slash list. `None`
+    /// leaves them to the ordinary evaluation, which is right for every call
+    /// without such a list (so for all of 1.x) and for one using an operator
+    /// calculations lack.
+    pub(super) fn eval_slash_list_calc_args(
+        &mut self,
+        args: &[CallArg],
+    ) -> Result<Option<Vec<Value>>, Error> {
+        if args.iter().any(|a| a.splat || a.name.is_some())
+            || !args.iter().any(|a| expr_has_slash_list(&a.value))
+            || args.iter().any(|a| expr_has_non_calc_op(&a.value))
+        {
+            return Ok(None);
+        }
+        args.iter()
+            .map(|a| {
+                Ok(match self.eval_calc(&a.value)? {
+                    CalcNode::Number(ref n) => Value::Number(n.clone()),
+                    // A keyword, such as the strategy in `round(up, 7px/2, 1px)`.
+                    CalcNode::Str(ref s) => Value::Str(SassStr {
+                        text: s.as_str().into(),
+                        quoted: false,
+                    }),
+                    other => Value::calc(other),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()
+            .map(Some)
+    }
+
     /// Evaluate the interior of a `calc()` into a simplified node tree.
     /// Numeric `number <op> number` subtrees with compatible units fold;
     /// everything else (variables, interpolations, incompatible units) is
@@ -171,27 +271,18 @@ impl<'a> Evaluator<'a> {
                 };
                 let l = self.eval_calc(lhs)?;
                 let r = self.eval_calc(rhs)?;
-                if self.in_supports_declaration {
-                    return Ok(CalcNode::Op {
-                        op: calc_op,
-                        left: std::rc::Rc::new(l),
-                        right: std::rc::Rc::new(r),
-                    });
-                }
-                fold_calc(calc_op, l, r, *pos)
+                self.calc_operation(calc_op, l, r, *pos)
             }
             Expr::Div { lhs, rhs, pos, .. } => {
                 let l = self.eval_calc(lhs)?;
                 let r = self.eval_calc(rhs)?;
-                if self.in_supports_declaration {
-                    return Ok(CalcNode::Op {
-                        op: CalcOp::Div,
-                        left: std::rc::Rc::new(l),
-                        right: std::rc::Rc::new(r),
-                    });
-                }
-                fold_calc(CalcOp::Div, l, r, *pos)
+                self.calc_operation(CalcOp::Div, l, r, *pos)
             }
+            Expr::List {
+                items,
+                sep: ListSep::Slash,
+                bracketed: false,
+            } => self.eval_slash_list_calc(items),
             Expr::Unary {
                 op: UnOp::Neg,
                 operand,

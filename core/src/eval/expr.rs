@@ -746,7 +746,17 @@ impl<'a> Evaluator<'a> {
                 }
                 // Evaluate args, expanding any `...` splat into positional /
                 // keyword arguments.
-                let (mut pos_args, mut named, call_sep) = self.eval_call_args(args)?;
+                let is_calculation = via_star.is_none()
+                    && (facts.min_max || facts.round || facts.abs || facts.clamp || facts.pure_calc_math);
+                let calc_args = if is_calculation {
+                    self.eval_slash_list_calc_args(args)?
+                } else {
+                    None
+                };
+                let (mut pos_args, mut named, call_sep) = match calc_args {
+                    Some(values) => (values, Vec::new(), ListSep::Comma),
+                    None => self.eval_call_args(args)?,
+                };
                 // Whatever this call is deprecated for, it is reported here:
                 // before every dispatch — the `sass:meta` predicates below
                 // resolve against evaluator state and return early — and after

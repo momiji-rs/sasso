@@ -342,7 +342,7 @@ impl Parser {
             self.skip_ws_trivia();
             // A configuration value is a single (space-list) expression: a
             // comma is the entry separator, so a comma-list value needs parens.
-            let value = self.space_list()?;
+            let value = self.slash_list()?;
             let mut is_default = false;
             self.skip_ws_inline();
             if self.sc.peek() == Some('!') {
@@ -1001,28 +1001,7 @@ impl Parser {
     fn parse_supports_decl_name(&mut self) -> Result<Expr, Error> {
         let mut commas: Vec<Expr> = Vec::new();
         loop {
-            let mut spaces: Vec<Expr> = vec![self.or_expr()?];
-            loop {
-                let mark = self.sc.mark();
-                let had_ws = self.skip_ws_inline();
-                // Stop the space-list before a top-level `:`, a `,`, or any
-                // value terminator; require whitespace to continue otherwise.
-                if !had_ws || self.sc.peek() == Some(':') || self.at_value_terminator() {
-                    self.sc.reset(mark);
-                    break;
-                }
-                spaces.push(self.or_expr()?);
-            }
-            let element = if spaces.len() == 1 {
-                spaces.pop().unwrap_or(Expr::Null)
-            } else {
-                Expr::List {
-                    items: spaces.into_boxed_slice(),
-                    sep: ListSep::Space,
-                    bracketed: false,
-                }
-            };
-            commas.push(element);
+            commas.push(self.slash_list_of(Self::supports_decl_name_element)?);
             let mark = self.sc.mark();
             self.skip_ws_inline();
             if self.sc.peek() == Some(',') {
@@ -1043,6 +1022,31 @@ impl Parser {
             Expr::List {
                 items: commas.into_boxed_slice(),
                 sep: ListSep::Comma,
+                bracketed: false,
+            }
+        })
+    }
+
+    /// The space-separated level of [`Self::parse_supports_decl_name`].
+    fn supports_decl_name_element(&mut self) -> Result<Expr, Error> {
+        let mut spaces: Vec<Expr> = vec![self.or_expr()?];
+        loop {
+            let mark = self.sc.mark();
+            let had_ws = self.skip_ws_inline();
+            // Stop the space-list before a top-level `:`, a `,`, or any
+            // value terminator; require whitespace to continue otherwise.
+            if !had_ws || self.sc.peek() == Some(':') || self.at_value_terminator() || self.at_list_slash() {
+                self.sc.reset(mark);
+                break;
+            }
+            spaces.push(self.or_expr()?);
+        }
+        Ok(if spaces.len() == 1 {
+            spaces.pop().unwrap_or(Expr::Null)
+        } else {
+            Expr::List {
+                items: spaces.into_boxed_slice(),
+                sep: ListSep::Space,
                 bracketed: false,
             }
         })
@@ -2099,14 +2103,14 @@ impl Parser {
     /// The `and` level of [`Self::media_expression`], over additive operands.
     fn media_and_chain(&mut self) -> Result<Expr, Error> {
         let mut chain = crate::stack::Chain::new();
-        let mut lhs = self.additive()?;
+        let mut lhs = self.slash_list_of(Self::additive)?;
         loop {
             let mark = self.sc.mark();
             self.skip_ws_inline();
             if !self.plain_css && self.try_keyword("and") {
                 self.skip_ws_inline();
                 let pos = self.sc.position();
-                let rhs = self.additive()?;
+                let rhs = self.slash_list_of(Self::additive)?;
                 chain.level(self.sc.position())?;
                 lhs = Expr::Binary {
                     op: BinOp::And,
@@ -2750,7 +2754,7 @@ impl Parser {
                 self.sc.bump();
                 self.skip_ws_inline();
                 default_pos = self.sc.position();
-                Some(self.space_list()?)
+                Some(self.slash_list()?)
             } else {
                 None
             };
