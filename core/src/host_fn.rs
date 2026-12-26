@@ -124,6 +124,7 @@ pub(crate) fn parse_signature(sig: &str) -> (String, Result<ParamList, String>) 
         Ok(ParamList {
             params: params.into_boxed_slice(),
             rest,
+            spellings: Vec::new(),
         }),
     )
 }

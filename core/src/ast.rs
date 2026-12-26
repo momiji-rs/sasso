@@ -419,6 +419,21 @@ pub(crate) struct Callable {
 pub(crate) struct ParamList {
     pub params: Box<[Param]>,
     pub rest: Option<String>,
+    /// The parameters whose declaration does not write [`Param::name`] itself
+    /// (`$a_b`, `$\-a`), by index: dart quotes the written spelling in
+    /// `Missing argument`. Kept here because it is rare and [`Param`] is
+    /// size-guarded.
+    pub spellings: Vec<(usize, Box<str>)>,
+}
+
+impl ParamList {
+    /// The spelling of parameter `index` that an error message quotes.
+    pub fn display_name(&self, index: usize) -> &str {
+        match self.spellings.iter().find(|(i, _)| *i == index) {
+            Some((_, written)) => written,
+            None => &self.params[index].name,
+        }
+    }
 }
 
 /// One declared parameter, with an optional default expression.
