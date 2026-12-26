@@ -463,7 +463,7 @@ fn is_name_codepoint(c: char) -> bool {
 
 // Dart Sass 1.109.0 (2026-12-25) keys source names by identifier
 // spelling. Plain values keep private-use code points until serialization.
-fn source_name(name: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn source_name(name: &str) -> std::borrow::Cow<'_, str> {
     if name.is_ascii() || !name.chars().any(|c| crate::value::is_private_use(c as u32)) {
         return std::borrow::Cow::Borrowed(name);
     }

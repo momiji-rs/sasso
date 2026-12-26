@@ -428,6 +428,8 @@ pub(crate) fn linebreaks_slice(lb: &OptLinebreaks) -> &[bool] {
 /// A flattened output node.
 #[derive(Clone)]
 pub(crate) enum OutNode {
+    /// Invalid declaration in a reference. Checked after selector pruning.
+    InvalidCss(Rc<Error>),
     Rule {
         selectors: RuleSelectors,
         /// Per-complex "line break before" flags from the source selector list
@@ -647,9 +649,34 @@ enum MergeResult {
     Query(ResolvedQuery),
 }
 
+// Walk only the surviving output in serialization order. The marker follows
+// its declaration through cloning, placeholder removal and media pruning.
+fn check_deferred_css(nodes: &[OutNode]) -> Result<(), Error> {
+    enum Pending<'a> {
+        Node(&'a OutNode),
+        Item(&'a OutItem),
+    }
+    use Pending::*;
+    let mut pending: Vec<_> = nodes.iter().rev().map(Node).collect();
+    while let Some(next) = pending.pop() {
+        match next {
+            Node(OutNode::InvalidCss(e)) | Item(OutItem::InvalidCss(e)) => return Err((**e).clone()),
+            Node(OutNode::ModuleScope { nodes, .. }) => pending.extend(nodes.iter().rev().map(Node)),
+            Node(OutNode::AtRule(rule)) => pending.extend(rule.body.iter().rev().map(Node)),
+            Node(OutNode::Rule { items, .. }) => pending.extend(items.iter().rev().map(Item)),
+            Item(OutItem::NestedRule(rule)) => pending.extend(rule.items.iter().rev().map(Item)),
+            Item(OutItem::NestedAtRule(rule)) => pending.extend(rule.items.iter().rev().map(Item)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// An item inside a rule block.
 #[derive(Clone)]
 pub(crate) enum OutItem {
+    /// Invalid declaration in a reference. Checked after selector pruning.
+    InvalidCss(Rc<Error>),
     Decl {
         /// The property name. Shared rather than owned, because a plain
         /// property name (which is nearly all of them) is a single literal in
@@ -872,6 +899,7 @@ impl Sink<'_> {
         match self {
             Sink::Rule { items, .. } => items.push(item),
             Sink::AtRoot { body, .. } => match item {
+                OutItem::InvalidCss(e) => body.push(OutNode::InvalidCss(e)),
                 OutItem::Decl {
                     prop,
                     value,
@@ -908,6 +936,7 @@ impl Sink<'_> {
                     na.items
                         .into_iter()
                         .map(|it| match it {
+                            OutItem::InvalidCss(e) => OutNode::InvalidCss(e),
                             OutItem::Decl {
                                 prop,
                                 value,
@@ -1204,10 +1233,9 @@ pub(crate) struct Evaluator<'a> {
     /// `Module::emitted_main`). A frame holds the modules its CSS embeds so
     /// far, transitively (see `Module::embedded`).
     outside_main: Vec<crate::fxhash::FxHashSet<String>>,
-    /// A reference-only load does not serialize declarations. Remember errors
-    /// until we know which modules actually contribute CSS to the entrypoint.
+    /// Reference-only loads defer declaration errors until their CSS survives pruning.
     loading_reference: bool,
-    deferred_css_errors: Vec<(String, Error)>,
+    has_deferred_css_errors: bool,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
     /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
     import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
@@ -2029,7 +2057,7 @@ impl<'a> Evaluator<'a> {
             loading: Vec::new(),
             outside_main: Vec::new(),
             loading_reference: false,
-            deferred_css_errors: Vec::new(),
+            has_deferred_css_errors: false,
             import_cache: HashMap::default(),
             current_url_stamp: 0,
             functions: vec![None],
@@ -2192,18 +2220,8 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.apply_extends(out, None)?;
-        if !self.deferred_css_errors.is_empty() {
-            let main = self.module_closure("");
-            let copies = self.load_css_copies.borrow();
-            for (origin, error) in &self.deferred_css_errors {
-                if main.contains(origin)
-                    || copies
-                        .iter()
-                        .any(|c| c.source_module == *origin && main.contains(&c.copy_key))
-                {
-                    return Err(error.clone());
-                }
-            }
+        if self.has_deferred_css_errors {
+            check_deferred_css(out)?;
         }
         hoist_css_imports(out);
         self.emit_deprecation_footer();
@@ -4130,14 +4148,12 @@ impl<'a> Evaluator<'a> {
 
     // Dart Sass 1.109.0 (2026-12-25) validates CSS values at serialization.
     // Keep the originating file and frames before leaving a reference load.
-    fn invalid_css_value(&mut self, error: Error) -> Result<(), Error> {
+    fn invalid_css_value(&mut self, error: Error) -> Result<OutItem, Error> {
         if !self.loading_reference {
             return Err(error);
         }
-        let error = self.finalize_error(error);
-        self.deferred_css_errors
-            .push((self.current_module.clone(), error));
-        Ok(())
+        self.has_deferred_css_errors = true;
+        Ok(OutItem::InvalidCss(Rc::new(self.finalize_error(error))))
     }
 
     fn eval_decl(
@@ -4168,8 +4184,9 @@ impl<'a> Evaluator<'a> {
                     .then(|| Error::at("() isn't a valid CSS value.", value_pos))
             })
         {
-            self.invalid_css_value(error.with_length(value_len as usize))?;
-            return Ok(None);
+            return self
+                .invalid_css_value(error.with_length(value_len as usize))
+                .map(Some);
         }
         let vstr = self.declared_css(&value);
         // A value that serializes to nothing (an empty unquoted string, an
@@ -4260,9 +4277,9 @@ impl<'a> Evaluator<'a> {
             let value = self.eval_expr(value_expr)?;
             if !matches!(value, Value::Null) {
                 if let Some(bad) = find_not_css(&value) {
-                    self.invalid_css_value(
+                    sink.push_item(self.invalid_css_value(
                         not_a_css_value(bad, ps.value_pos).with_length(ps.value_len as usize),
-                    )?;
+                    )?);
                 } else {
                     let vstr = self.declared_css(&value);
                     sink.push_item(OutItem::Decl {
@@ -6323,6 +6340,7 @@ fn at_body_to_items(nodes: Vec<OutNode>) -> Vec<OutItem> {
     let mut items = Vec::new();
     for n in nodes {
         match n {
+            OutNode::InvalidCss(e) => items.push(OutItem::InvalidCss(e)),
             OutNode::AtDecl {
                 prop,
                 value,
@@ -7893,7 +7911,7 @@ fn default_namespace(url: &str, pos: Pos) -> Result<String, Error> {
             pos,
         ));
     }
-    Ok(stem.to_string())
+    Ok(crate::parser::source_name(stem).into_owned())
 }
 
 /// The default namespace of a loaded module, from its canonical key, as

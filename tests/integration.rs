@@ -5383,3 +5383,67 @@ fn meta_css_argument_validation_order() {
         "Error: Only 1 positional argument allowed, but 2 were passed."
     );
 }
+
+// Dart Sass 1.109.0, 2026-12-25. The declaration error follows its rule,
+// while explicit includes combine their own extension stores immediately.
+#[test]
+fn buffered_module_css_checks_only_surviving_declarations_and_visible_targets() {
+    let dir = std::env::temp_dir().join(format!("sasso_buffered_css_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, source) in [
+        ("bad", "a {@extend missing}"),
+        ("outer", r#"@use "sass:meta"; @include meta.load-css("bad");"#),
+        ("theme", "%unused {bad: (x:y)}"),
+        ("ignored", ".a > + x {a:b}"),
+        ("lib", ".item{x:y}"),
+        (
+            "imp",
+            r#"@use "sass:meta";$m:meta.load("lib");.one{@include meta.css($m)}.two{@include meta.css($m)}"#,
+        ),
+        ("sh", "%b{m:1}"),
+        ("ma", r#"@use "sh";.a1{@extend %b}.a2{@extend %b}"#),
+        ("mb", r#"@use "sh";.b1{@extend %b}"#),
+        ("mc", r#"@use "sh";.c1{@extend %b}.c2{@extend %b}"#),
+        ("wrap", r#"@use "sass:meta";@include meta.load-css("lib");"#),
+        ("\u{e000}", "$value: 1;"),
+    ] {
+        std::fs::write(dir.join(format!("_{name}.scss")), source).unwrap();
+    }
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let opts = Options::default().with_importer(&imp);
+    let render = |s: &str| compile(s, &opts);
+    let theme = r#"@use "sass:meta";$m:meta.load("theme");@include meta.css($m);"#;
+    assert_eq!(render(theme).unwrap(), "");
+    assert_eq!(
+        render(&format!("{theme}.b{{@extend %unused}}"))
+            .unwrap_err()
+            .message,
+        "(x: y) isn't a valid CSS value."
+    );
+    for (src, target) in [
+        (r#"@use "sass:meta";$m:meta.load("outer");"#, "missing"),
+        (r#"@use "sass:meta";$m:meta.load("ignored");.b{@extend x}"#, "x"),
+    ] {
+        assert_eq!(
+            render(src).unwrap_err().message,
+            format!(
+                "The target selector was not found.\nUse \"@extend {target} !optional\" to avoid this error."
+            )
+        );
+    }
+    assert_eq!(
+        render(r#"@import "imp";"#).unwrap(),
+        ".one .item {\n  x: y;\n}\n\n.two .item {\n  x: y;\n}"
+    );
+    assert_eq!(
+        render(r#"@use "sass:meta";@use "ma";@use "mc";@use "mb";$m:meta.load("wrap");"#).unwrap(),
+        ".b1, .c1, .c2, .a1, .a2 {\n  m: 1;\n}"
+    );
+    for src in [
+        r#"@use "\e000";a{x:\e000 .$value}"#,
+        r#"@use "\e000" as \e000 ;a{x:\e000 .$value}"#,
+    ] {
+        assert_eq!(render(src).unwrap(), "a {\n  x: 1;\n}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

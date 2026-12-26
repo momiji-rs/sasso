@@ -507,10 +507,10 @@ impl<'a> Evaluator<'a> {
         for (i, pe) in self.extends.iter().enumerate() {
             first_reg.entry(pe.origin.clone()).or_insert(i);
         }
-        let has_import_clones = !self.load_css_copies.borrow().is_empty()
+        let has_import_clones = !copied.is_empty()
             || rev_deps
                 .keys()
-                .any(|k| k.contains("#import") || k.contains("#copy"));
+                .any(|k| main_reach.contains(k) && (k.contains("#import") || k.contains("#copy")));
         if has_import_clones {
             // Legacy order for @import-mixed compiles (the store-merge model
             // below assumes pure-@use module identity): downstream-first by
@@ -560,8 +560,11 @@ impl<'a> Evaluator<'a> {
                 crate::selector::Simple::Placeholder(n) if n.starts_with('-') || n.starts_with('_'));
             if !ext.optional
                 && !ext.matched.get()
-                && !self.bogus_selectors.iter().any(|b| b.site().contains(&pe.target))
-                && !(self.placeholder_rules.iter().map(TargetSite::site))
+                && !self
+                    .placeholder_rules
+                    .iter()
+                    .chain(&self.bogus_selectors)
+                    .map(TargetSite::site)
                     .chain(self.empty_rules.iter().map(EmptyRule::site))
                     .any(|p| {
                         let visible = if private {
@@ -755,14 +758,7 @@ impl<'a> Evaluator<'a> {
         crate::builtins::verify_css_mixin_args(&args, &named, pos)?;
         let value = args.first().unwrap_or_else(|| &named[0].1);
         if let ModuleRef::User(module) = self.module_ref(value, pos)? {
-            let start = self.load_css_copies.borrow().len();
-            let nodes = self.clone_module_css(&module.key);
-            // Validate the copied subtree before executing later statements.
-            // Keep the original nodes for the final pass so caller extensions
-            // can still participate and selectors are rewritten only once.
-            if !self.extends.is_empty() {
-                self.apply_extends(&mut nodes.clone(), Some(start))?;
-            }
+            let nodes = self.explicit_css_copy(&module.key)?;
             let nodes = regroup_load_css_copy(nodes, &mut false);
             splice_nodes(sink, reparent_nodes(nodes, parents));
         }
@@ -1213,6 +1209,27 @@ impl<'a> Evaluator<'a> {
         out
     }
 
+    // Dart Sass 1.109.0 (2026-12-25) combines each explicit CSS include
+    // independently, even inside a legacy import or a buffered reference.
+    // Check the copy before reparenting. The final pass still needs the
+    // original nodes to apply extensions registered later by the caller.
+    fn explicit_css_copy(&mut self, key: &str) -> Result<Vec<OutNode>, Error> {
+        let start = self.load_css_copies.borrow().len();
+        let import = self.import_clone.take();
+        let nodes = self.clone_module_css(key);
+        self.import_clone = import;
+        let copies = self.load_css_copies.borrow();
+        let needs_check = self
+            .extends
+            .iter()
+            .any(|e| copies[start..].iter().any(|c| c.source_module == e.origin));
+        drop(copies);
+        if needs_check {
+            self.apply_extends(&mut nodes.clone(), Some(start))?;
+        }
+        Ok(nodes)
+    }
+
     /// The per-module copy scopes and subtree CSS for one forced re-emit. Inside
     /// a module-loading `@import`, all loads share the import's visited map (a
     /// diamond's shared upstream emits once per import); a `meta.load-css` call
@@ -1426,12 +1443,10 @@ impl<'a> Evaluator<'a> {
                 // extensions apply to them (caller -> copy edges), each module's
                 // own extensions apply to its own clone, and other loaders'
                 // extensions do not (dart `_combineCss` with `clone: true`).
-                let nodes = self.clone_module_css(&key);
                 let nodes = if is_load_css {
-                    let mut prev_rule = false;
-                    regroup_load_css_copy(nodes, &mut prev_rule)
+                    regroup_load_css_copy(self.explicit_css_copy(&key)?, &mut false)
                 } else {
-                    nodes
+                    self.clone_module_css(&key)
                 };
                 splice_nodes(sink, reparent_nodes(nodes, parents));
             } else if !existing.emitted_main.get() {
@@ -1587,12 +1602,10 @@ impl<'a> Evaluator<'a> {
         // an ordinary `@use`/`@forward` load wraps its own CSS in its module
         // scope.
         if force_reemit {
-            let nodes = self.clone_module_css(&key);
             let nodes = if is_load_css {
-                let mut prev_rule = false;
-                regroup_load_css_copy(nodes, &mut prev_rule)
+                regroup_load_css_copy(self.explicit_css_copy(&key)?, &mut false)
             } else {
-                nodes
+                self.clone_module_css(&key)
             };
             splice_nodes(sink, reparent_nodes(nodes, parents));
         } else {
