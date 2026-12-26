@@ -403,25 +403,26 @@ pub(crate) fn normalize_attribute(text: &str) -> String {
     };
     let cs: Vec<char> = inner.chars().collect();
     let mut i = 0usize;
-    let is_name_char =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '\\') || (c as u32) >= 0x80;
-    // Optional namespace + name. A `|` is part of the name unless followed
-    // by `=` (the `|=` operator).
-    let name_start = i;
-    while i < cs.len() {
-        let c = cs[i];
-        if c == '\\' {
-            i = escape_end(&cs, i);
-        } else if is_name_char(c) || c == '*' || (c == '|' && cs.get(i + 1) != Some(&'=')) {
-            i += 1;
-        } else {
-            break;
-        }
+    // Dart Sass 1.109.0 (2026-12-26) consumes escapes within each
+    // identifier before writing private-use characters. Keep namespace
+    // delimiters separate from escaped pipes and the |= operator.
+    let mut name = if cs.first() == Some(&'*') {
+        i += 1;
+        String::from("*")
+    } else {
+        read_ident(&cs, &mut i).unwrap_or_default()
+    };
+    if cs.get(i) == Some(&'|') && cs.get(i + 1) != Some(&'=') {
+        i += 1;
+        let Some(local) = read_ident(&cs, &mut i) else {
+            return text.to_string();
+        };
+        name.push('|');
+        name.push_str(&local);
     }
-    if i == name_start {
+    if name.is_empty() {
         return text.to_string();
     }
-    let name: String = cs[name_start..i].iter().collect();
     let name = crate::parser::source_name(&name);
     let mut j = i;
     while j < cs.len() && is_css_whitespace(cs[j]) {

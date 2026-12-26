@@ -27,7 +27,8 @@ Conformance is tracked separately as a ratchet against the official
 - Target Dart Sass 1.109.0 and sass-spec `bcf90e2b`. The expanded suite
   passes all 14,505 attempted cases and compressed passes 14,503.
   Identifier escapes, keyword arguments, number units, selector escapes
-  and generic at-rule names follow the updated spelling rules.
+  and generic at-rule names follow the updated spelling rules. Attribute
+  names preserve namespace separators and escape private-use characters once.
 - Color conversions and interpolation preserve missing channel groups.
   Out-of-gamut HWB grays now serialize with `0%` saturation.
 

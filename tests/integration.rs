@@ -5502,3 +5502,28 @@ fn attribute_names_and_values_escape_private_use_differently() {
         "Error: Expected \"of\""
     );
 }
+
+// Dart Sass 1.109.0, 2026-12-26. An escaped literal and a hex escape
+// both name the same private-use character, including in a namespace.
+#[test]
+fn attribute_name_escapes_preserve_namespace_boundaries() {
+    let src = concat!(
+        "[\\\u{e000}],[ns|\\\u{e000}],[\\\u{e000}|a],[*|\\\u{e000}],",
+        "[|\\\u{e000}],[a\\|b\\\u{e000}],[ns|\\\u{e000}|=en],[\\00E000]{a:b}",
+    );
+    assert_eq!(
+        css(src),
+        concat!(
+            r"[\e000 ], [ns|\e000 ], [\e000 |a], [*|\e000 ], [|\e000 ], ",
+            r"[a\|b\e000 ], [ns|\e000 |=en], [\e000 ]",
+            " {\n  a: b;\n}\n",
+        )
+    );
+    assert_eq!(
+        css_compressed(src),
+        concat!(
+            r"[\e000 ],[ns|\e000 ],[\e000 |a],[*|\e000 ],[|\e000 ],",
+            r"[a\|b\e000 ],[ns|\e000 |=en],[\e000 ]{a:b}",
+        )
+    );
+}
