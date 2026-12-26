@@ -805,7 +805,7 @@ fn is_slash_operand(expr: &Expr) -> bool {
         // `calc(1)/2` -> `1/2`, `calc(2px)/calc(4px)` -> `2px/4px`. The calc
         // operand folds to a number at eval time, so the slash repr is its
         // serialized value.
-        Expr::Calc { .. } => true,
+        Expr::Calc(_) => true,
         Expr::Div { slash, .. } => *slash,
         Expr::Unary {
             op: UnOp::Neg,

@@ -51,9 +51,9 @@ fn write_into(out: &mut String, e: &Expr) {
             out.push_str(" / ");
             write_into(out, rhs);
         }
-        Expr::Calc { inner } => {
+        Expr::Calc(call) => {
             out.push_str("calc(");
-            write_into(out, inner);
+            write_into(out, &call.args[0].value);
             out.push(')');
         }
         Expr::Unary { op, operand } => write_unary(out, *op, operand),
@@ -578,7 +578,8 @@ fn walk_expr(e: &Expr, out: &mut Found) {
             walk_expr(lhs, out);
             walk_expr(rhs, out);
         }
-        Expr::Calc { inner } | Expr::Paren(inner) | Expr::Interp(inner) => walk_expr(inner, out),
+        Expr::Calc(call) => walk_expr(&call.args[0].value, out),
+        Expr::Paren(inner) | Expr::Interp(inner) => walk_expr(inner, out),
         Expr::Unary { operand, .. } => walk_expr(operand, out),
         Expr::Func(f) => {
             // The arguments first: dart builds the expression bottom up, so a

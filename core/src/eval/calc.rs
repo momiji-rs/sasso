@@ -39,11 +39,13 @@ fn verify_calc_numbers(nodes: &[CalcNode]) -> Result<(), Error> {
             n.to_css(false)
         )));
     }
-    // Only the unit matters, so one number stands for all that share it: a long
-    // `hypot()` stays linear, and the first clashing pair is the same.
+    // Only the kind of unit matters, and there are few kinds, so one number
+    // stands for all of its kind: a long `hypot()` stays linear, and the first
+    // clashing pair is the same.
+    let kind = |n: &Number| (n.is_unitless(), crate::value::known_calc_class(n.unit()));
     let mut distinct: Vec<&Number> = Vec::new();
     for n in numbers {
-        if !distinct.iter().any(|d| d.unit() == n.unit()) {
+        if !distinct.iter().any(|d| kind(d) == kind(n)) {
             distinct.push(n);
         }
     }
@@ -239,6 +241,18 @@ impl<'a> Evaluator<'a> {
         node
     }
 
+    /// Whether a function replaces the calculation written `name(…)`, some
+    /// casing of `calc`: a `@function`, a member of a `@use … as *` module, or a
+    /// host function. Function names are case-sensitive, so `calc` does not
+    /// replace `CALC(…)`, and plain CSS calls no function (dart-sass 1.109.0 and
+    /// 2.3.0, 2026-12-26).
+    pub(super) fn calc_is_shadowed(&self, name: &str) -> bool {
+        !self.in_plain_css
+            && (self.lookup_function(name).is_some()
+                || self.star_user_modules.iter().any(|m| m.function(name).is_some())
+                || self.options.functions.iter().any(|f| f.name == name))
+    }
+
     /// Combine two operands, folding unless inside a `@supports` declaration.
     fn calc_operation(&self, op: CalcOp, l: CalcNode, r: CalcNode, pos: Pos) -> Result<CalcNode, Error> {
         if self.in_supports_declaration {
@@ -299,18 +313,21 @@ impl<'a> Evaluator<'a> {
         // A list node carries no position for its slashes, but a division never
         // fails.
         for ((op, pos), operand) in terms {
-            let node = self.eval_calc(operand)?;
-            product = Some(match (product.take(), op) {
-                (None, _) => node,
-                (Some(l), CalcOp::Mul | CalcOp::Div) => self.calc_operation(op, l, node, pos)?,
-                (Some(r), CalcOp::Add | CalcOp::Sub) => {
+            // What is left of a `+` or `-` is combined before its right side is
+            // evaluated, so the first error is the one reported.
+            if matches!(op, CalcOp::Add | CalcOp::Sub) {
+                if let Some(r) = product.take() {
                     let total = match sum.take() {
                         Some((l, (prev, at))) => self.calc_operation(prev, l, r, at)?,
                         None => r,
                     };
                     sum = Some((total, (op, pos)));
-                    node
                 }
+            }
+            let node = self.eval_calc(operand)?;
+            product = Some(match product.take() {
+                Some(l) => self.calc_operation(op, l, node, pos)?,
+                None => node,
             });
         }
         match (sum, product) {
@@ -408,9 +425,10 @@ impl<'a> Evaluator<'a> {
             // `calc((c*))` and `calc(1 + calc(var(--c)))` as `calc(1 +
             // (var(--c)))`. A clean identifier, number, operation, or complete
             // sub-calculation flattens without extra parens.
-            // A user `@function calc()` shadows it here too: the call is then a
+            // A function named `calc` shadows it here too: the call is then a
             // leaf, whose value `eval_expr` gets from that function.
-            Expr::Calc { inner, .. } if self.in_plain_css || self.lookup_function("calc").is_none() => {
+            Expr::Calc(call) if !self.calc_is_shadowed(&call.name) => {
+                let inner = &call.args[0].value;
                 if self.in_supports_declaration {
                     let s = self.eval_calc_as(inner, false)?.to_calc_css(self.compressed());
                     return Ok(CalcNode::Str(format!("calc({s})")));

@@ -54,6 +54,12 @@ Conformance is tracked separately as a ratchet against the official
   `sqrt(var(--x))`, is a calculation to `meta.type-of()` and has its argument
   count and units checked. A user-defined `calc()` now also applies inside
   `min()`, `round()`, `pow()` and the rest.
+- `abs()` keeps an argument it cannot reduce to a number, such as
+  `abs(1px + 1vw)` or `abs(foo)`, instead of failing.
+- A function named `calc` that comes from a `@use "…" as *` module or
+  `Options::with_function` replaces the calculation, as a local `@function`
+  does. The name is case-sensitive: `calc` no longer replaces `CALC(1 + 2)`.
+  Plain CSS never calls a function that replaces a calculation.
 - After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
   the module's function, with its errors, instead of the CSS calculation. A
   function registered with `Options::with_function` likewise replaces a

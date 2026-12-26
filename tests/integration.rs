@@ -5721,7 +5721,14 @@ fn preserved_math_calls_are_checked_calculations() {
 fn a_host_function_replaces_a_calculation() {
     let host: sasso::HostFunction = std::rc::Rc::new(|_| Err("the host ran".to_string()));
     let options = Options::default().with_function("pow($x, $y)", host);
-    for call in ["pow(3, 2)", "pow(var(--x), 2)"] {
+    let calc: sasso::HostFunction = std::rc::Rc::new(|_| Err("the host ran".to_string()));
+    let options = options.with_function("calc($x)", calc);
+    for call in [
+        "pow(3, 2)",
+        "pow(var(--x), 2)",
+        "calc(1 + 2)",
+        "min(calc(1 + 2), 9)",
+    ] {
         let error = compile(&format!("a {{b: {call}}}"), &options).expect_err(call);
         assert!(error.to_string().contains("the host ran"), "{call}: {error}");
     }
@@ -5729,6 +5736,74 @@ fn a_host_function_replaces_a_calculation() {
     let options = options.with_syntax(sasso::Syntax::Css);
     let css = compile("a {b: pow(var(--x), 2); c: pow(3, 2)}", &options).unwrap();
     assert_eq!(css, "a {\n  b: pow(var(--x), 2);\n  c: 9;\n}");
+}
+
+/// What a calculation's name means depends on its exact spelling and on every
+/// place a function can come from, but plain CSS calls no function. Captured
+/// from dart-sass 1.109.0 on 2026-12-26. Reviewed on #353.
+#[test]
+fn functions_replace_calculations_by_exact_name() {
+    struct Files;
+    impl Importer for Files {
+        fn canonicalize(
+            &self,
+            url: &str,
+            _ctx: &CanonicalizeContext<'_>,
+        ) -> Result<Option<CanonicalUrl>, ImporterError> {
+            Ok(Some(CanonicalUrl::new(url)))
+        }
+
+        fn load(&self, canonical: &CanonicalUrl) -> Result<Option<ImporterResult>, ImporterError> {
+            let (contents, syntax) = match canonical.as_str() {
+                "shadow" => ("@function calc($x) {@return 10}", Syntax::Scss),
+                "plain" => (
+                    "b {c: clamp(1px, var(--x), 9px); d: min(1px, 2px); e: calc(1 + 2)}",
+                    Syntax::Css,
+                ),
+                _ => return Ok(None),
+            };
+            Ok(Some(ImporterResult {
+                contents: contents.to_string(),
+                syntax,
+                source_map_url: None,
+            }))
+        }
+    }
+    let cases = [
+        (
+            r#"@use "shadow" as *; a {b: min(calc(1 + 2), 99); c: calc(1 + 2); d: pow(calc(1 + 2), 2); e: calc(calc(1 + 2) + 1); f: CALC(1 + 2)}"#,
+            "a {\n  b: 10;\n  c: 10;\n  d: 100;\n  e: 10;\n  f: 3;\n}",
+        ),
+        (
+            r#"@use "sass:math" as *; @function calc($x) {@return 7} @function min($x...) {@return 8} @import "plain";"#,
+            "b {\n  c: clamp(1px, var(--x), 9px);\n  d: 1px;\n  e: 3;\n}",
+        ),
+        (
+            r#"@function calc($x) {@return 10} a {b: pow(CALC(1 + 2), 2); c: Calc(1 + 2); d: calc(1 + 2)}"#,
+            "a {\n  b: 9;\n  c: 3;\n  d: 10;\n}",
+        ),
+        (
+            r#"@function CALC($x) {@return 10} a {b: pow(CALC(1 + 2), 2); c: CALC(1 + 2); d: calc(1 + 2)}"#,
+            "a {\n  b: 100;\n  c: 10;\n  d: 3;\n}",
+        ),
+        (
+            r#"@use "sass:meta"; a {b: abs(1px + 1vw); c: abs(calc(1px + 1vw)); d: abs(foo); e: abs(-3px + 1px); f: abs(1px + 2px - var(--x)); g: meta.type-of(abs(1px + 1vw))}"#,
+            "a {\n  b: abs(1px + 1vw);\n  c: abs(1px + 1vw);\n  d: abs(foo);\n  e: 2px;\n  f: abs(3px - var(--x));\n  g: calculation;\n}",
+        ),
+    ];
+    for (source, expected) in cases {
+        let css = compile(source, &Options::default().with_importer(&Files)).expect(source);
+        assert_eq!(css, expected, "{source}");
+    }
+    let error = compile(
+        "a {b: hypot(var(--x), 1foo, 1bar, 1em, 1px, 1s)}",
+        &Options::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("1em and 1s are incompatible."),
+        "{error}"
+    );
 }
 
 // Dart Sass 1.109.0, 2026-12-26: every spelling of a name is one name.

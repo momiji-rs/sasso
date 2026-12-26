@@ -1778,6 +1778,7 @@ impl Parser {
                     module: None,
                 })));
             }
+            let value_pos = self.sc.position();
             self.calc_depth += 1;
             let inner = self.parse_value();
             self.calc_depth -= 1;
@@ -1786,9 +1787,19 @@ impl Parser {
             if !self.sc.eat(')') {
                 return Err(Error::at("expected \")\"", self.sc.position()));
             }
-            return Ok(Expr::Calc {
-                inner: Box::new(inner),
-            });
+            return Ok(Expr::Calc(Box::new(FuncCall {
+                facts: std::cell::OnceCell::new(),
+                name,
+                args: Box::new([CallArg {
+                    name: None,
+                    value: inner,
+                    splat: false,
+                    value_pos,
+                }]),
+                pos: name_pos,
+                length: self.sc.byte_len_from(name_mark),
+                module: None,
+            })));
         }
         // CSS functions whose contents must be preserved verbatim (they may
         // contain arithmetic that is not Sass math), while still resolving

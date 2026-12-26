@@ -402,26 +402,9 @@ impl<'a> Evaluator<'a> {
                 let r = self.eval_expr(rhs)?;
                 eval_div(l, r, *slash, *pos)
             }
-            Expr::Calc { inner, .. } => {
-                // dart resolves user functions BEFORE calculation semantics: a
-                // user-defined `@function calc(...)` shadows the CSS
-                // calculation (issue_1706), receiving the argument evaluated
-                // as an ordinary expression. Vendor-prefixed `-x-calc(` stays
-                // a parse-time special function and can't be overridden.
-                if !self.in_plain_css {
-                    if let Some(callable) = self.lookup_function("calc") {
-                        let arg = self.eval_expr(inner)?.without_slash();
-                        let f = crate::value::SassFunction {
-                            name: "calc".to_string(),
-                            css: false,
-                            module: None,
-                            user: Some(callable as Rc<dyn std::any::Any>),
-                        };
-                        return self
-                            .invoke_function_ref(&f, vec![arg], Vec::new(), Pos { line: 0, col: 0 }, 0)
-                            .map(Value::without_slash);
-                    }
-                }
+            // One that a function shadows is an ordinary call, below.
+            Expr::Calc(call) if !self.calc_is_shadowed(&call.name) => {
+                let inner = &call.args[0].value;
                 let node = self.eval_calc_as(inner, false)?;
                 // Inside a `@supports` declaration the calculation is kept
                 // unsimplified: the `calc()` wrapper is always preserved (even
@@ -485,7 +468,7 @@ impl<'a> Evaluator<'a> {
                     quoted: false,
                 }))
             }
-            Expr::Func(f) => {
+            Expr::Func(f) | Expr::Calc(f) => {
                 let crate::ast::FuncCall {
                     name,
                     args,
@@ -539,7 +522,7 @@ impl<'a> Evaluator<'a> {
                 // to a user function even though `@function __a` would normalize
                 // to the same `--a` key. It is called right below, so everything
                 // after that call has no user override.
-                let user_fn = if facts.dashed {
+                let user_fn = if facts.dashed || self.in_plain_css {
                     None
                 } else {
                     self.lookup_function(name)
@@ -569,8 +552,16 @@ impl<'a> Evaluator<'a> {
                     .star_user_modules
                     .iter()
                     .filter_map(|module| module.function(name));
-                let function = if facts.private { None } else { functions.next() };
-                let star_builtin = self.star_builtin_hits(canonical, MemberKind::Function);
+                let function = if facts.private || self.in_plain_css {
+                    None
+                } else {
+                    functions.next()
+                };
+                let star_builtin = if self.in_plain_css {
+                    Vec::new()
+                } else {
+                    self.star_builtin_hits(canonical, MemberKind::Function)
+                };
                 if (function.is_some() && functions.next().is_some())
                     || usize::from(function.is_some()) + star_builtin.len() > 1
                 {
@@ -662,25 +653,29 @@ impl<'a> Evaluator<'a> {
                     return self.try_eval_clamp(args, *pos);
                 }
                 // `abs()` is a legacy global function that also exists as the CSS
-                // `abs()` calculation. When its single positional argument
-                // references a `var()`/interpolation it is parsed as a
-                // calculation and preserved with its numeric subtree folded
-                // (`abs(1px + 2px - var(--c))` -> `abs(3px - var(--c))`).
-                // Without such a substitution the argument resolves to a plain
-                // number, so the deprecated `math.abs` global handles it as
-                // before (`abs(1 + 1px)` -> `2px`, `abs(-3) -> 3`).
+                // `abs()` calculation. Its single positional argument is
+                // evaluated as a calculation. A number goes to the deprecated
+                // `math.abs` global (`abs(1 + 1px)` -> `2px`, `abs(-3) -> 3`),
+                // and anything else preserves the call with its numeric subtree
+                // folded (`abs(1px + 2px - var(--c))` -> `abs(3px - var(--c))`,
+                // `abs(1px + 1vw)`; dart-sass 1.109.0 and 2.3.0, 2026-12-26).
                 if facts.abs
                     && is_calculation
                     && args.len() == 1
                     && args[0].name.is_none()
                     && !args[0].splat
-                    && expr_contains_calc_substitution(&args[0].value)
+                    && !expr_is_calc_unsafe(&args[0].value)
                 {
-                    let node = self.eval_calc_as(&args[0].value, true)?;
-                    return Ok(Value::Str(SassStr {
-                        text: format!("abs({})", node.to_calc_css(self.compressed())).into(),
-                        quoted: false,
-                    }));
+                    let node = self
+                        .eval_calc_as(&args[0].value, true)
+                        .map_err(|e| e.or_at(*pos, *length))?;
+                    if !matches!(node, CalcNode::Number(_)) {
+                        return Ok(Value::calc(CalcNode::Func {
+                            name: "abs".to_string(),
+                            args: vec![node].into(),
+                        }));
+                    }
+                    calc_args = Some(vec![calc_node_arg(&node)]);
                 }
                 // `round()` is likewise the CSS round() calculation: each
                 // argument evaluates as a calculation (so `1.4px + var(--c)`

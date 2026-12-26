@@ -2130,7 +2130,7 @@ fn is_relative_length(unit: &str) -> bool {
 /// cross-class even though `PX`/`Q` never convert) and includes the relative
 /// length units. Returns `None` for `%`, `fr`, and genuinely unknown units,
 /// which `calc()` preserves verbatim rather than rejecting.
-fn known_calc_class(unit: &str) -> Option<u8> {
+pub(crate) fn known_calc_class(unit: &str) -> Option<u8> {
     if is_relative_length(unit) {
         return Some(0); // length class (relative, not convertible)
     }

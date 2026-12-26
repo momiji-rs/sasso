@@ -195,6 +195,11 @@ fn slash_list_errors() {
             "(4 / 2) is not a number.",
         ),
         ("a {b: calc(1px + foo(1/))}", "Expected expression."),
+        // The left side fails before the right side is evaluated.
+        (
+            "a {b: calc(1px + 1s + $missing / 2)}",
+            "1px and 1s are incompatible.",
+        ),
     ] {
         let error = compile_2(source, OutputStyle::Expanded)
             .expect_err(source)
@@ -321,6 +326,14 @@ fn slashes_divide_only_in_real_calculations() {
   a {
     b: c;
   }
+}"##,
+        ),
+        (
+            r##"a {b: abs(1px / 1 + 1vw); c: calc(2 * 3 / 4 + 1 - 6 / 2 * 5); d: calc(1px / 2 + 2px * 3 - 1vw / 4 / 2)}"##,
+            r##"a {
+  b: abs(1px + 1vw);
+  c: -12.5;
+  d: calc(6.5px - 0.125vw);
 }"##,
         ),
     ];

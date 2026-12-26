@@ -4776,31 +4776,6 @@ fn expr_has_substitution(e: &Expr) -> bool {
     }
 }
 
-/// Whether an expression tree contains a calculation substitution — a
-/// `var()`/`env()` reference or an interpolation — anywhere within it
-/// (recursing through operations, parentheses, nested calculations, and
-/// lists). Used to decide whether a legacy global math function such as `abs()`
-/// is being used as a CSS calculation (so its argument is preserved) rather
-/// than as the deprecated Sass global.
-fn expr_contains_calc_substitution(e: &Expr) -> bool {
-    if expr_has_substitution(e) {
-        return true;
-    }
-    match e {
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_contains_calc_substitution(lhs) || expr_contains_calc_substitution(rhs)
-        }
-        Expr::Div { lhs, rhs, .. } => {
-            expr_contains_calc_substitution(lhs) || expr_contains_calc_substitution(rhs)
-        }
-        Expr::Unary { operand, .. } => expr_contains_calc_substitution(operand),
-        Expr::Paren(inner) => expr_contains_calc_substitution(inner),
-        Expr::Calc { inner } => expr_contains_calc_substitution(inner),
-        Expr::List { items, .. } => items.iter().any(expr_contains_calc_substitution),
-        _ => false,
-    }
-}
-
 /// Nest module CSS under the style rule enclosing an `@import` (descendant
 /// join on every top-level rule, recursing into at-rule bodies). dart-sass
 /// clones the module's CSS into the current parent; a top-level import
