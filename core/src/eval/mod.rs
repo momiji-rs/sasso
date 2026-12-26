@@ -482,6 +482,10 @@ pub(crate) enum OutNode {
         key: String,
         nodes: Vec<OutNode>,
     },
+    /// Where a module's CSS loads another module, by canonical key. Only ever
+    /// in [`Module::css`], before the module's own rules: emitting the module
+    /// puts the dependency's CSS here, or nothing if it is already emitted.
+    ModuleDep(String),
     /// A bare declaration emitted directly inside an at-rule body (e.g.
     /// `@font-face { font-family: x; }`).
     AtDecl {
@@ -1234,13 +1238,6 @@ pub(crate) struct Evaluator<'a> {
     /// load cycle (dart-sass "This file is already being loaded."); a path that
     /// has finished loading may be imported again (`@import` re-evaluates).
     loading: Vec<String>,
-    /// One frame per module being evaluated outside the main tree, innermost
-    /// last: a `meta.load-css` target, and each module first loaded while
-    /// one is evaluated. A module first loaded under a frame is not in the
-    /// main tree yet, so a later plain `@use` of it must still emit it (see
-    /// `Module::emitted_main`). A frame holds the modules its CSS embeds so
-    /// far, transitively (see `Module::embedded`).
-    outside_main: Vec<crate::fxhash::FxHashSet<String>>,
     /// Reference-only loads defer declaration errors until their CSS survives pruning.
     loading_reference: bool,
     has_deferred_css_errors: bool,
@@ -1309,6 +1306,16 @@ pub(crate) struct Evaluator<'a> {
     /// The canonical key of the module currently being evaluated (empty for
     /// the root stylesheet) — stamped onto each registered `@extend`.
     current_module: String,
+    /// Whether a module is being evaluated, not the entry stylesheet. An
+    /// importer may give a module an empty canonical key, so
+    /// `current_module` cannot tell.
+    in_module: bool,
+    /// Whether the module being evaluated has produced a CSS node, as dart
+    /// counts them: a style rule or at-rule counts even when it prints
+    /// nothing, so this can be true for a module with no [`OutNode`]s.
+    has_css: bool,
+    /// Whether it has run a style rule, so whether it can hold an `@extend`.
+    has_rule: bool,
     /// Module dependency edges: user key -> the canonical keys it loads
     /// (via `@use`/`@forward`/`meta.load-css`). An extension whose origin can
     /// reach a module along these edges may rewrite that module's CSS.
@@ -1598,14 +1605,19 @@ struct Module {
     /// ordinary `@use`/`@forward` load). A module first loaded inside an
     /// `@import`/load-css clone has not — the next plain load emits it.
     emitted_main: std::cell::Cell<bool>,
-    /// For a module first evaluated outside the main tree, every module its
-    /// CSS embeds, transitively: a repeat load there embeds none of them
-    /// twice. Empty for any other module.
-    embedded: crate::fxhash::FxHashSet<String>,
-    /// The module's emitted CSS, captured at first evaluation so an
-    /// `@import`-reached module can re-emit it at each import site (dart
-    /// clones the module's CSS tree per import).
+    /// The module's own CSS. Each module it loads is an
+    /// [`OutNode::ModuleDep`] there and holds its own, so a module's CSS is
+    /// stored once and emitted by walking the graph: into the main tree on the
+    /// entry stylesheet's load, and per `@import`/`meta.load-css` copy.
     css: Vec<OutNode>,
+    /// Whether this module or any it loads has CSS (dart's
+    /// `transitivelyContainsCss`).
+    contains_css: bool,
+    /// Whether this module itself ran a style rule. Its scope is then emitted
+    /// even without nodes: the extend pass derives a module's extensions there,
+    /// which can satisfy a mandatory target although nothing is printed. It
+    /// drops the empty scope with its separator.
+    has_rule: bool,
     /// Whether every key of `vars` is already canonical (no `_`), as of when
     /// it held this many keys. See [`Module::vars_canonical`].
     vars_canon: std::cell::Cell<(usize, bool)>,
@@ -2068,7 +2080,6 @@ impl<'a> Evaluator<'a> {
             empty_rc: Rc::from(""),
             options,
             loading: Vec::new(),
-            outside_main: Vec::new(),
             loading_reference: false,
             has_deferred_css_errors: false,
             import_cache: HashMap::default(),
@@ -2088,6 +2099,9 @@ impl<'a> Evaluator<'a> {
             config_is_implicit: false,
             forwarded_globals: HashMap::default(),
             current_module: String::new(),
+            in_module: false,
+            has_css: false,
+            has_rule: false,
             module_deps: RefCell::new(HashMap::default()),
             module_dep_order: RefCell::new(HashMap::default()),
             load_css_copies: RefCell::new(Vec::new()),
@@ -3576,7 +3590,11 @@ impl<'a> Evaluator<'a> {
                         self.last_child_invisible = false;
                     }
                 }
-                Stmt::Rule(r) => self.eval_style_rule(r, parents, sink)?,
+                Stmt::Rule(r) => {
+                    self.has_css = true;
+                    self.has_rule = true;
+                    self.eval_style_rule(r, parents, sink)?;
+                }
                 Stmt::If(branches) => {
                     // Evaluate conditions top to bottom; run the first match's
                     // body in a fresh semi-global scope so an assignment to an
@@ -3737,11 +3755,15 @@ impl<'a> Evaluator<'a> {
                 }
                 Stmt::Import { args, .. } => self.eval_imports(args, parents, sink)?,
                 Stmt::AtRule(ar) => {
+                    // A `@charset` written as such is not a CSS node in dart
+                    // (one kept inside a style rule is part of that rule).
+                    self.has_css |= ar.body.is_some() || ar.name != "charset";
                     let lines = self.stamp(ar.lines);
                     self.eval_at_rule(&ar.name, &ar.prelude, ar.body.as_deref(), lines, parents, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::InterpAtRule(ar) => {
+                    self.has_css = true;
                     // The name resolves at eval time; `@keyframes` is the one
                     // rule whose special handling happens here (frame stops).
                     let resolved = self.eval_template(&ar.name)?;
@@ -3766,15 +3788,18 @@ impl<'a> Evaluator<'a> {
                     self.last_child_invisible = false;
                 }
                 Stmt::CssCustomAtRule(ar) => {
+                    self.has_css = true;
                     self.eval_css_custom_at_rule(&ar.name, &ar.prelude, &ar.body, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::Media(m) => {
+                    self.has_css = true;
                     let stamped = self.stamp(m.lines);
                     self.eval_media(&m.query, &m.body, stamped, parents, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::Supports(s) => {
+                    self.has_css = true;
                     let stamped = self.stamp(s.lines);
                     self.eval_supports(&s.condition, &s.body, stamped, parents, sink)?;
                     self.last_child_invisible = false;
@@ -3784,6 +3809,7 @@ impl<'a> Evaluator<'a> {
                     self.last_child_invisible = false;
                 }
                 Stmt::Keyframes(k) => {
+                    self.has_css = true;
                     let lines = self.stamp(k.lines);
                     self.eval_keyframes(&k.name, &k.prelude, &k.body, lines, sink)?;
                     self.last_child_invisible = false;
@@ -4624,11 +4650,24 @@ impl<'a> Evaluator<'a> {
                             // Render any error before the context restores
                             // below strip its attribution (the `@import`
                             // frame from above is still on the stack).
-                            let result = self
-                                .exec(&sheet.stmts, parents, sink)
+                            // A file that loads modules is evaluated as a
+                            // stylesheet of its own: where its comments go
+                            // around those modules' CSS must not involve the
+                            // importing file's comments.
+                            let mut own_css = Vec::new();
+                            let separate = loads_modules && matches!(sink, Sink::Top(_));
+                            let result = if separate {
+                                self.exec(&sheet.stmts, parents, &mut Sink::Top(&mut own_css))
+                            } else {
+                                self.exec(&sheet.stmts, parents, sink)
+                            };
+                            let result = result
                                 .and_then(|_| self.settle_global_slots(&sheet.stmts))
                                 .map(|_| self.forwarded.finish_variable_views())
                                 .map_err(|e| self.finalize_error(e));
+                            if separate {
+                                splice_nodes(sink, own_css);
+                            }
                             self.leave_call(saved_member);
                             self.current_url = saved_import_url;
                             self.current_source = saved_import_source;
@@ -5598,7 +5637,19 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
     fn visit(nodes: Vec<OutNode>, imports: &mut Vec<OutNode>, css_seen: &mut bool) -> Vec<OutNode> {
         let mut rest: Vec<OutNode> = Vec::new();
         let mut iter = nodes.into_iter().peekable();
-        // Phase 1: pre-module comment runs and embedded upstream modules.
+        // A module whose whole CSS was pulled leaves the separators around it
+        // behind: the next group's is re-derived like the eval-time one.
+        let mut seam = false;
+        fn add(rest: &mut Vec<OutNode>, mut group: Vec<OutNode>, seam: &mut bool) {
+            if *seam {
+                trim_leading_blanks(&mut group);
+                *seam = group.is_empty();
+                push_group(rest, group);
+            } else {
+                rest.extend(group);
+            }
+        }
+        // Phase 1: pre-module comment runs and upstream modules.
         let mut pending: Vec<OutNode> = Vec::new();
         loop {
             match iter.peek() {
@@ -5614,15 +5665,21 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
                     if !*css_seen {
                         imports.extend(pending.drain(..).filter(|n| !matches!(n, OutNode::Blank)));
                     } else {
-                        rest.append(&mut pending);
+                        add(&mut rest, std::mem::take(&mut pending), &mut seam);
                     }
                     let inner_rest = visit(inner, imports, css_seen);
                     if !inner_rest.is_empty() {
                         *css_seen = true;
-                        rest.push(OutNode::ModuleScope {
+                        let scope = OutNode::ModuleScope {
                             key,
                             nodes: inner_rest,
-                        });
+                        };
+                        add(&mut rest, vec![scope], &mut seam);
+                    } else {
+                        while matches!(rest.last(), Some(OutNode::Blank)) {
+                            rest.pop();
+                        }
+                        seam = true;
                     }
                 }
                 _ => break,
@@ -5661,7 +5718,7 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
         if own.iter().any(|n| !matches!(n, OutNode::Blank)) {
             *css_seen = true;
         }
-        rest.extend(own);
+        add(&mut rest, own, &mut seam);
         rest
     }
     let original = normalize_out_of_order(std::mem::take(out));
@@ -5748,6 +5805,15 @@ fn push_single_group(out: &mut Vec<OutNode>, node: OutNode) {
     out.push(node);
 }
 
+/// A separator, or a module scope with nothing but separators inside.
+fn invisible_wrapper(n: &OutNode) -> bool {
+    match n {
+        OutNode::Blank => true,
+        OutNode::ModuleScope { nodes, .. } => nodes.iter().all(invisible_wrapper),
+        _ => false,
+    }
+}
+
 fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     // A pack-tight or group-end sentinel attaches to the previous group
     // verbatim — no separator logic now; the NEXT group packs tight against
@@ -5761,13 +5827,6 @@ fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
     // module scope (e.g. a settings module of pure variables) is invisible
     // and must not act as the separator anchor — skip it and keep drilling
     // (uswds/bulma function modules ending in `@use "settings"`).
-    fn invisible_wrapper(n: &OutNode) -> bool {
-        match n {
-            OutNode::Blank => true,
-            OutNode::ModuleScope { nodes, .. } => nodes.iter().all(invisible_wrapper),
-            _ => false,
-        }
-    }
     fn last_effective(n: &OutNode) -> &OutNode {
         if let OutNode::ModuleScope { nodes, .. } = n {
             if let Some(l) = nodes.iter().rev().find(|x| !invisible_wrapper(x)) {
@@ -5797,6 +5856,8 @@ fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
         Some(
             OutNode::Raw(..) | OutNode::MediaHoist | OutNode::AtRootHoist { .. } | OutNode::AtRootPackTight,
         ) => true,
+        // The separators around a dependency are decided where it is emitted.
+        Some(OutNode::ModuleDep(_)) => true,
         _ => false,
     };
     // A consumed group-end sentinel forces the separator even when popping it
@@ -6385,6 +6446,7 @@ fn at_body_to_items(nodes: Vec<OutNode>) -> Vec<OutItem> {
             // no rule-block item.
             OutNode::Raw(..)
             | OutNode::Blank
+            | OutNode::ModuleDep(_)
             | OutNode::GroupEnd
             | OutNode::MediaHoist
             | OutNode::AtRootHoist { .. }
@@ -7787,9 +7849,14 @@ fn rewrite_with_scopes(
 }
 
 fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, scope: &str) {
-    let mut i = 0;
-    while i < nodes.len() {
-        let drop = match &mut nodes[i] {
+    // One pass: `nodes[..kept]` is the result so far and `nodes[next..]` is
+    // still to visit. What lies between was dropped and is truncated at the
+    // end, because removing each node on its own moves the rest of the list
+    // every time (a module without CSS is one dropped scope).
+    let mut kept = 0;
+    let mut next = 0;
+    while next < nodes.len() {
+        let drop = match &mut nodes[next] {
             // Already rewritten (with its own scope) by rewrite_with_scopes;
             // drop the wrapper when nothing visible remains inside (so its
             // group separator doesn't leave a stray blank line). Post-eval,
@@ -7849,7 +7916,7 @@ fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, s
             _ => false,
         };
         if drop {
-            nodes.remove(i);
+            next += 1;
             // A dropped rule takes its OWN group separator with it — the Blank
             // that follows it (pushed when the next group arrived because this
             // rule had ended a group) — never the Blank before it, which
@@ -7861,27 +7928,33 @@ fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, s
             // nothing following, is the preceding Blank the dangling one.
             // Inert eval-time markers may trail the dropped rule; look past
             // them for what actually follows.
-            match nodes[i..].iter().position(|n| !n.is_inert_marker()) {
-                Some(k) if matches!(nodes[i + k], OutNode::Blank) => {
-                    nodes.remove(i + k);
+            match nodes[next..].iter().position(|n| !n.is_inert_marker()) {
+                Some(k) if matches!(nodes[next + k], OutNode::Blank) => {
+                    // Close the gap over the markers before it.
+                    nodes[next..=next + k].rotate_right(1);
+                    next += 1;
                 }
                 Some(_) => {}
                 None => {
                     // The preceding node may be an earlier dropped rule's
                     // `GroupEnd`; look back past inert markers too.
-                    if let Some(j) = nodes[..i].iter().rposition(|n| !n.is_inert_marker()) {
+                    if let Some(j) = nodes[..kept].iter().rposition(|n| !n.is_inert_marker()) {
                         if matches!(nodes[j], OutNode::Blank) {
-                            // Removing a PRECEDING node shifts `i` back with it.
-                            nodes.remove(j);
-                            i -= 1;
+                            nodes[j..kept].rotate_left(1);
+                            kept -= 1;
                         }
                     }
                 }
             }
         } else {
-            i += 1;
+            if kept != next {
+                nodes.swap(kept, next);
+            }
+            kept += 1;
+            next += 1;
         }
     }
+    nodes.truncate(kept);
 }
 
 /// True for `@keyframes` and its vendor-prefixed spellings, whose block
@@ -10714,18 +10787,15 @@ mod tests {
         assert_eq!(css.trim_end(), expected);
     }
 
-    /// A module first loaded while a `meta.load-css` copy is evaluated keeps
-    /// the dependencies it loaded embedded in its CSS, for a later `@use` to
-    /// claim them. A repeat edge there must not embed one twice: down a chain
-    /// whose every level uses its predecessor twice, each repeat would clone
-    /// the whole tree below it, doubling the CSS held per level while the
-    /// output stayed the same. Each level also uses the one below its
-    /// predecessor, which that predecessor already embeds: the record of what
-    /// a module embeds is transitive. Counted where it is held, in the cache.
+    /// A module's cached CSS names the modules it loads and holds none of
+    /// theirs, also when it was first loaded in a `meta.load-css` copy. Any
+    /// form that stores a dependency's CSS in its loader doubles the memory
+    /// held per level of a graph whose branches share what is below them,
+    /// while the output stays the same (#306).
     #[test]
-    fn a_repeat_edge_outside_the_main_tree_embeds_its_tree_once() {
+    fn a_cached_module_holds_none_of_its_dependencies_css() {
         const LEVELS: usize = 12;
-        let dir = std::env::temp_dir().join(format!("sasso_repeat_edge_copy_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sasso_module_css_once_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(dir.join("_l0.scss"), ".l0 {a: 0}\n").unwrap();
         for k in 1..=LEVELS {
@@ -10764,23 +10834,20 @@ mod tests {
         ev.eval_sheet(&sheet, &mut out).expect("compile");
         let _ = std::fs::remove_dir_all(&dir);
 
-        fn scopes(nodes: &[OutNode]) -> usize {
-            nodes
-                .iter()
-                .map(|n| match n {
-                    OutNode::ModuleScope { nodes, .. } => 1 + scopes(nodes),
-                    _ => 0,
-                })
-                .sum()
-        }
         let cache = ev.module_cache.borrow();
-        let top = cache
-            .iter()
-            .find(|(k, _)| k.ends_with(&format!("_l{LEVELS}.scss")))
-            .map(|(_, m)| m)
-            .expect("the chain's top module is cached");
-        // Each level embeds its predecessor once; once per edge held more
-        // than 2^LEVELS scopes.
-        assert_eq!(scopes(&top.css), LEVELS);
+        assert_eq!(cache.len(), LEVELS + 1);
+        for (key, module) in cache.iter() {
+            let rules = module
+                .css
+                .iter()
+                .filter(|n| matches!(n, OutNode::Rule { .. }))
+                .count();
+            let scopes = module
+                .css
+                .iter()
+                .filter(|n| matches!(n, OutNode::ModuleScope { .. }))
+                .count();
+            assert_eq!((rules, scopes), (1, 0), "{key}");
+        }
     }
 }
