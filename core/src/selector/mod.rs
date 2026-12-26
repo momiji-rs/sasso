@@ -504,9 +504,37 @@ fn decode_nth(arg: &str) -> std::borrow::Cow<'_, str> {
     if !arg.contains('\\') {
         return std::borrow::Cow::Borrowed(arg);
     }
-    let end = find_of_keyword(&arg.to_ascii_lowercase()).unwrap_or(arg.len());
-    let mut decoded = parse::decode_css_escapes(&arg[..end]);
-    decoded.push_str(&arg[end..]);
+    let chars: Vec<_> = arg.chars().collect();
+    let mut decoded = String::with_capacity(arg.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // Only identifier letters in even, odd, n and of can be escaped.
+        // In particular an escaped plus or digit is not arithmetic syntax.
+        if chars[i] == '\\' {
+            let end = escape_end(&chars, i);
+            let raw: String = chars[i..end].iter().collect();
+            let token = parse::decode_css_escapes(&raw);
+            if token.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+                decoded.push_str(&token);
+            } else {
+                decoded.push_str(&raw);
+            }
+            i = end;
+        } else {
+            decoded.push(chars[i]);
+            i += 1;
+        }
+        if chars.get(i).is_some_and(|&c| is_css_whitespace(c)) {
+            let bytes = decoded.as_bytes();
+            if bytes.len() >= 3
+                && bytes[bytes.len() - 3].is_ascii_whitespace()
+                && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"of")
+            {
+                decoded.extend(&chars[i..]);
+                break;
+            }
+        }
+    }
     std::borrow::Cow::Owned(decoded)
 }
 

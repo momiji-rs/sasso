@@ -1233,8 +1233,7 @@ impl Parser {
                 _ => break,
             }
         }
-        // Preserve the unit boundary when the normalized spelling would
-        // otherwise be parsed as another exponent on a round trip.
+        // Canonicalize leading hyphens. E1 and e1 remain distinct until serialization.
         let unit = &self.str_scratch.as_bytes()[start..];
         if unit == b"-" {
             let _paused = crate::arena::pause();
@@ -1244,10 +1243,6 @@ impl Parser {
             let _paused = crate::arena::pause();
             self.str_scratch
                 .replace_range(start + 1..start + 2, &format!("\\{digit:x} "));
-        } else if matches!(unit, [b'e' | b'E', b'0'..=b'9', ..]) {
-            let escaped = "\\65 ";
-            let _paused = crate::arena::pause();
-            self.str_scratch.replace_range(start..start + 1, escaped);
         }
         let unit = intern_unit(&mut self.unit_names, &self.str_scratch[start..]);
         self.str_scratch.truncate(start);
@@ -1450,7 +1445,7 @@ impl Parser {
             // zero intermediate `String`s (and zero heap at all for `true`/`false`/`null`).
             let next = self.sc.peek();
             if next == Some('.') {
-                let name = self.str_scratch[str_start..].to_owned();
+                let name = source_name(&self.str_scratch[str_start..]).into_owned();
                 self.str_scratch.truncate(str_start);
                 // A `namespace.member` reference: a plain identifier followed by
                 // `.` and either `member(...)` (a namespaced function call) or
@@ -1463,7 +1458,7 @@ impl Parser {
                 return Ok(self.plain_ident(&name));
             }
             if next == Some('(') {
-                let name = self.str_scratch[str_start..].to_owned();
+                let name = source_name(&self.str_scratch[str_start..]).into_owned();
                 self.str_scratch.truncate(str_start);
                 return self.parse_call(name, name_pos, name_mark);
             }

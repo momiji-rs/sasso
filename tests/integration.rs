@@ -5324,6 +5324,39 @@ a {
 
 // Dart Sass 1.109.0, 2026-12-25.
 #[test]
+fn escaped_source_names_units_and_selector_arguments() {
+    let units =
+        r#"@use "sass:math";a{x:math.unit(1\65 1); y:1\45 1 == 1\65 1; z:1\45 1 1\65 1;w:math.unit(1\-)}"#;
+    assert_eq!(
+        css(units),
+        "a {\n  x: \"e1\";\n  y: false;\n  z: 1\\65 1 1\\65 1;\n  w: \"\\\\2d \";\n}\n"
+    );
+    assert_eq!(
+        css("@f\\09{a:b}@f\\6Fo#{\"x\"}{a:b}"),
+        "@f\\09 {\n  a: b;\n}\n@f\\6Fox {\n  a: b;\n}\n"
+    );
+    assert_eq!(
+        css(":nth-child(2n \\6f f .foo\\+bar){a:b}"),
+        ":nth-child(2n of .foo\\+bar) {\n  a: b;\n}\n"
+    );
+    assert_eq!(compile_err(":nth-child(\\2b n){a:b}"), "Error: Expected \"n\".");
+    assert_eq!(compile_err(":nth-child(\\31 n){a:b}"), "Error: Expected \"n\".");
+    for name in [r"\e000 ", "\u{e000}"] {
+        let source = format!(
+            r#"@use "sass:meta";@function {name}() {{@return 1}}a{{
+              x:meta.function-exists("\\e000 ");y:meta.function-exists("\e000 ");z:\e000 ()
+            }}"#
+        );
+        assert_eq!(css(&source), "a {\n  x: true;\n  y: false;\n  z: 1;\n}\n");
+    }
+    assert_eq!(
+        css(":lang(\\\u{e000}){a:b}"),
+        "@charset \"UTF-8\";\n:lang(\\\u{e000}) {\n  a: b;\n}\n"
+    );
+}
+
+// Dart Sass 1.109.0, 2026-12-25.
+#[test]
 fn meta_css_argument_validation_order() {
     assert_eq!(
         compile_err("@use \"sass:meta\";@include meta.css($foo:1)"),

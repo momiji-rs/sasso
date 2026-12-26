@@ -1075,8 +1075,15 @@ fn push_selector_text(out: &mut String, text: &str) {
         out.push_str(text);
         return;
     }
-    for ch in text.chars() {
-        if crate::value::is_private_use(ch as u32) {
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        // Already escaped pseudo arguments keep the original pair.
+        if ch == '\\' {
+            out.push(ch);
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else if crate::value::is_private_use(ch as u32) {
             use std::fmt::Write;
             let _ = write!(out, "\\{:x} ", ch as u32);
         } else {

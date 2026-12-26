@@ -461,6 +461,24 @@ fn is_name_codepoint(c: char) -> bool {
     is_name_start_codepoint(c) || c.is_ascii_digit() || c == '-'
 }
 
+// Dart Sass 1.109.0 (2026-12-25) keys source names by identifier
+// spelling. Plain values keep private-use code points until serialization.
+fn source_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.is_ascii() || !name.chars().any(|c| crate::value::is_private_use(c as u32)) {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if crate::value::is_private_use(c as u32) {
+            use std::fmt::Write;
+            let _ = write!(out, "\\{:x} ", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Append the canonical spelling of an *escaped* identifier code point to `out`,
 /// matching dart-sass's `escape()`. `identifier_start` is true when this escape
 /// is the first code point of the identifier (or the code point right after a
@@ -1319,6 +1337,10 @@ impl Parser {
         }
         if self.str_scratch.len() == str_start {
             return Err(Error::at("expected an identifier", self.sc.position()));
+        }
+        if let std::borrow::Cow::Owned(name) = source_name(&self.str_scratch[str_start..]) {
+            let _paused = crate::arena::pause();
+            self.str_scratch.replace_range(str_start.., &name);
         }
         Ok(())
     }
