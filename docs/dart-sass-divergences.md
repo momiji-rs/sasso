@@ -16,6 +16,8 @@ from the earlier pin.
 | `meta.function-exists("$")` with a function named `\$` | Both return false. Dart Sass 1.109.0 emits a `meta-escape` warning. Sasso accepts the deprecation ID but does not emit this warning. |
 | `--fatal-deprecation=1.107.0,-import` | Dart Sass accepts exclusions. Sasso does not implement this CLI flag. |
 | `meta.inspect(color.hwb(0, 150%, -20%))` | The native 1.109.0 CLI writes `115.38461538461537%` for whiteness inside the inspected string. Sasso rounds it to `115.3846153846%`. Direct CSS output agrees. |
+| An undefined function whose name needs an escape, `a { b: \31 b(4) }` or a private-use name before `(` (npm CLI, 2026-12-26) | Dart Sass 1.109.0 writes the decoded name (`1b(4)`) and `\e000(1)`. Sasso keeps `\31 b(4)` and writes `\e000 (1)`. |
+| `a { b: r\65 d }` (npm CLI, 2026-12-26) | Dart Sass 1.109.0 keeps the escaped identifier. Sasso reads it as the color and writes `red`. |
 | Five pinned framework entry points | All five expanded outputs matched. Bootstrap's compressed comment indentation and both external maps still differ. See [the framework comparison](dart-sass-2.md). |
 
 ## Earlier measurements
