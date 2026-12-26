@@ -945,7 +945,9 @@ fn write_selectors_compressed(out: &mut String, selectors: &[String]) {
         if i > 0 {
             out.push(',');
         }
-        push_selector_text(out, &crate::selector::compress_selector(sel));
+        out.push_str(&crate::selector::escape_selector_names(
+            &crate::selector::compress_selector(sel),
+        ));
     }
 }
 
@@ -1072,30 +1074,6 @@ fn push_comment_text(out: &mut String, text: &str, indent: &str, start_col: usiz
     }
 }
 
-// Dart Sass 1.109.0 (2026-12-24) always terminates a private-use
-// escape in a selector, even in compressed output.
-fn push_selector_text(out: &mut String, text: &str) {
-    if text.is_ascii() {
-        out.push_str(text);
-        return;
-    }
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        // Already escaped pseudo arguments keep the original pair.
-        if ch == '\\' {
-            out.push(ch);
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-        } else if crate::value::is_private_use(ch as u32) {
-            use std::fmt::Write;
-            let _ = write!(out, "\\{:x} ", ch as u32);
-        } else {
-            out.push(ch);
-        }
-    }
-}
-
 /// Write a rule's selector list in expanded style: a complex selector flagged
 /// with a source line break starts on its own line (aligned to the rule's
 /// indent), the others are `, `-joined; a line break INSIDE a selector (a
@@ -1112,6 +1090,7 @@ fn write_selector_list(out: &mut String, selectors: &[String], linebreaks: &[boo
                 out.push(' ');
             }
         }
+        let sel = crate::selector::escape_selector_names(sel);
         if sel.contains('\n') && !indent.is_empty() {
             let mut first = true;
             for line in sel.split('\n') {
@@ -1119,11 +1098,11 @@ fn write_selector_list(out: &mut String, selectors: &[String], linebreaks: &[boo
                     out.push('\n');
                     out.push_str(indent);
                 }
-                push_selector_text(out, line);
+                out.push_str(line);
                 first = false;
             }
         } else {
-            push_selector_text(out, sel);
+            out.push_str(&sel);
         }
     }
 }

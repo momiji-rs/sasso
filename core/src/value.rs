@@ -1772,7 +1772,10 @@ fn numbers_eq(a: &Number, b: &Number) -> bool {
 fn push_unit_escaped(out: &mut String, unit: &str) {
     // Dart Sass 1.109.0 (2026-12-25) escapes both E1 and e1 as \65 1
     // only when writing a dimension. math.unit() observes the original case.
-    let unit = if matches!(unit.as_bytes(), [b'e' | b'E', b'0'..=b'9', ..]) {
+    let unit = if matches!(
+        unit.as_bytes(),
+        [b'e' | b'E', b'0'..=b'9', ..] | [b'e' | b'E', b'-', b'0'..=b'9', ..]
+    ) {
         out.push_str("\\65 ");
         &unit[1..]
     } else {

@@ -379,6 +379,9 @@ pub(super) fn decode_css_escapes(raw: &str) -> String {
 /// (`[a="-leading"]` is `[a=-leading]`) but not two (`--two` stays quoted),
 /// and a leading digit keeps its quotes.
 fn is_attr_identifier(v: &str) -> bool {
+    if v.chars().any(|c| crate::value::is_private_use(c as u32)) {
+        return false;
+    }
     let body = v.strip_prefix('-').unwrap_or(v);
     let mut chars = body.chars();
     let starts = chars
@@ -407,7 +410,9 @@ pub(crate) fn normalize_attribute(text: &str) -> String {
     let name_start = i;
     while i < cs.len() {
         let c = cs[i];
-        if is_name_char(c) || c == '*' || (c == '|' && cs.get(i + 1) != Some(&'=')) {
+        if c == '\\' {
+            i = escape_end(&cs, i);
+        } else if is_name_char(c) || c == '*' || (c == '|' && cs.get(i + 1) != Some(&'=')) {
             i += 1;
         } else {
             break;
@@ -417,6 +422,7 @@ pub(crate) fn normalize_attribute(text: &str) -> String {
         return text.to_string();
     }
     let name: String = cs[name_start..i].iter().collect();
+    let name = crate::parser::source_name(&name);
     let mut j = i;
     while j < cs.len() && is_css_whitespace(cs[j]) {
         j += 1;
@@ -472,14 +478,25 @@ pub(crate) fn normalize_attribute(text: &str) -> String {
         let vstart = j;
         while j < cs.len() && !is_css_whitespace(cs[j]) && cs[j] != ']' {
             if cs[j] == '\\' {
+                j = escape_end(&cs, j);
+            } else {
                 j += 1;
             }
-            j += 1;
         }
         if j == vstart {
             return text.to_string();
         }
-        value = cs[vstart..j].iter().collect();
+        let raw: String = cs[vstart..j].iter().collect();
+        value = if !raw.is_ascii() || raw.contains('\\') {
+            let decoded = decode_css_escapes(&raw);
+            if decoded.chars().any(|c| crate::value::is_private_use(c as u32)) {
+                crate::value::serialize_quoted(&decoded)
+            } else {
+                raw
+            }
+        } else {
+            raw
+        };
     }
     while j < cs.len() && is_css_whitespace(cs[j]) {
         j += 1;

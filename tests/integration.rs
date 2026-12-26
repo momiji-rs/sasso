@@ -5447,3 +5447,58 @@ fn buffered_module_css_checks_only_surviving_declarations_and_visible_targets() 
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// Native Dart Sass 1.109.0, 2026-12-25.
+#[test]
+fn escaped_unit_and_variable_boundaries() {
+    let src = r"a { b: 1e\-2 1e\-\32  1E\-\33  }";
+    assert_eq!(css(src), "a {\n  b: 1e \\-2 1\\65 -2 1\\65 -3;\n}\n");
+    assert_eq!(css_compressed(src), r"a{b:1e \-2 1\65 -2 1\65 -3}");
+    assert_eq!(css(r"$_x:1;a{v:$\_x}"), "a {\n  v: 1;\n}\n");
+    assert_eq!(css(r"$_\31 :2;a{v:$_1}"), "a {\n  v: 2;\n}\n");
+}
+
+#[test]
+fn pseudo_arguments_keep_opaque_text_and_validate_escaped_of_tails() {
+    let src = ":lang(\"\u{e000}\"),::part(\u{e000}),.\u{e000}{a:b}";
+    assert_eq!(
+        css(src),
+        "@charset \"UTF-8\";\n:lang(\"\u{e000}\"), ::part(\u{e000}), .\\e000  {\n  a: b;\n}\n"
+    );
+    assert_eq!(
+        css_compressed(src),
+        "\u{feff}:lang(\"\u{e000}\"),::part(\u{e000}),.\\e000 {a:b}"
+    );
+    assert_eq!(
+        css(r":nth-child(\6e of .foo){a:b}"),
+        ":nth-child(n of .foo) {\n  a: b;\n}\n"
+    );
+    for arg in [r"2n o\66 .KEEP", "2n of.KEEP"] {
+        assert_eq!(
+            css(&format!(":nth-child({arg}){{a:b}}")),
+            ":nth-child(2n of .KEEP) {\n  a: b;\n}\n"
+        );
+    }
+    assert_eq!(
+        compile_err(r":nth-child(2n \6f f :not()){a:b}"),
+        "Error: expected selector."
+    );
+    assert_eq!(
+        compile_err(r":nth-child(2n \6f f .x$y){a:b}"),
+        "Error: expected \")\"."
+    );
+}
+
+// Dart Sass 1.109.0, 2026-12-25.
+#[test]
+fn attribute_names_and_values_escape_private_use_differently() {
+    for src in ["[a=\"\u{e000}\"]{a:b}", "[a=\u{e000}]{a:b}", r"[a=\e000]{a:b}"] {
+        assert_eq!(css(src), "[a=\"\\e000\"] {\n  a: b;\n}\n");
+        assert_eq!(css_compressed(src), "\u{feff}[a=\"\u{e000}\"]{a:b}");
+    }
+    assert_eq!(css("[\u{e000}]{a:b}"), "[\\e000 ] {\n  a: b;\n}\n");
+    assert_eq!(
+        compile_err(r":nth-child(2n of\2e foo){a:b}"),
+        "Error: Expected \"of\""
+    );
+}

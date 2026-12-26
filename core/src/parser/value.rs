@@ -1219,17 +1219,29 @@ impl Parser {
                 },
                 // A CSS escape is part of the unit, decoded like any
                 // identifier (`1\65 m` is the unit `em`).
-                Some('\\') => match self.read_escape_char() {
-                    Ok(c) => {
-                        let first = self.str_scratch.len() == start && c != '-';
-                        let _paused = crate::arena::pause();
-                        push_ident_escape(&mut self.str_scratch, c, first);
+                Some('\\') => {
+                    let mark = self.sc.mark();
+                    match self.read_escape_char() {
+                        Ok(c) => {
+                            // With a literal digit after an escaped hyphen Dart
+                            // starts another token. An escaped digit stays in the unit.
+                            if c == '-'
+                                && self.str_scratch.len() > start
+                                && self.sc.peek().is_some_and(|c| c.is_ascii_digit() || c == '.')
+                            {
+                                self.sc.reset(mark);
+                                break;
+                            }
+                            let first = self.str_scratch.len() == start && c != '-';
+                            let _paused = crate::arena::pause();
+                            push_ident_escape(&mut self.str_scratch, c, first);
+                        }
+                        Err(e) => {
+                            self.str_scratch.truncate(start);
+                            return Err(e);
+                        }
                     }
-                    Err(e) => {
-                        self.str_scratch.truncate(start);
-                        return Err(e);
-                    }
-                },
+                }
                 _ => break,
             }
         }

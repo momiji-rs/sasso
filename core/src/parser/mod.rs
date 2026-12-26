@@ -1315,14 +1315,12 @@ impl Parser {
             match self.sc.peek() {
                 Some(c) if is_ident_char(c) => {
                     self.sc.bump();
-                    let out = if normalize_underscores && c == '_' { '-' } else { c };
-                    scratch_push_char(&mut self.str_scratch, out);
+                    scratch_push_char(&mut self.str_scratch, c);
                 }
                 // Store canonical CSS spelling (Dart Sass 1.109.0, 2026-12-24).
                 // An escaped dollar sign remains distinct from a literal dollar.
                 Some('\\') => match self.read_escape_char() {
                     Ok(c) => {
-                        let c = if normalize_underscores && c == '_' { '-' } else { c };
                         let at_start = matches!(&self.str_scratch[str_start..], "" | "-");
                         let _paused = crate::arena::pause();
                         push_ident_escape(&mut self.str_scratch, c, at_start);
@@ -1337,6 +1335,13 @@ impl Parser {
         }
         if self.str_scratch.len() == str_start {
             return Err(Error::at("expected an identifier", self.sc.position()));
+        }
+        // An initial underscore is an ordinary name character, even when
+        // escaped. Only fold it to a hyphen after deciding escape positions.
+        if normalize_underscores && self.str_scratch[str_start..].contains('_') {
+            let _paused = crate::arena::pause();
+            let normalized = self.str_scratch[str_start..].replace('_', "-");
+            self.str_scratch.replace_range(str_start.., &normalized);
         }
         if let std::borrow::Cow::Owned(name) = source_name(&self.str_scratch[str_start..]) {
             let _paused = crate::arena::pause();
