@@ -3409,6 +3409,21 @@ fn a_chain_of_cached_modules_past_the_stack_limit_is_an_error() {
     assert!(err.to_string().contains("Stack Overflow"), "{err}");
 }
 
+/// A module with no CSS of its own still has its `@extend`s derived: `:is(.b)`
+/// satisfies the mandatory target of the first rule. dart-sass 1.109.0 prints
+/// an empty stylesheet, 2026-12-26 (review on #354).
+#[test]
+fn a_module_of_only_extends_still_derives_them() {
+    let dir = std::env::temp_dir().join(format!("sasso_only_extends_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let text = ".a { @extend .b; }\n:is(.b) { @extend .missing !optional; }\n";
+    std::fs::write(dir.join("_m.scss"), text).unwrap();
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let css = compile("@use \"m\";\n", &Options::default().with_importer(&imp));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(css.expect("compile"), "");
+}
+
 /// A canonical URL is opaque, so a module's may be empty. Its dependencies are
 /// still its own, not the entry stylesheet's (review on #354).
 #[test]

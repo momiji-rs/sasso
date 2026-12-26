@@ -1168,13 +1168,14 @@ impl<'a> Evaluator<'a> {
                 PreamblePart::Dep(dep) => self.claim_module_css(dep, out)?,
             }
         }
-        if !own.is_empty() {
-            let scope = OutNode::ModuleScope {
-                key: key.to_string(),
-                nodes: own.to_vec(),
-            };
-            push_group(out, vec![scope]);
-        }
+        // Also when empty: the extend pass derives a module's extensions in its
+        // scope, which can satisfy a mandatory target although nothing is
+        // emitted. It then drops the scope with its separator.
+        let scope = OutNode::ModuleScope {
+            key: key.to_string(),
+            nodes: own.to_vec(),
+        };
+        push_group(out, vec![scope]);
         Ok(())
     }
 
