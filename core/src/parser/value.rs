@@ -1457,20 +1457,21 @@ impl Parser {
             // zero intermediate `String`s (and zero heap at all for `true`/`false`/`null`).
             let next = self.sc.peek();
             if next == Some('.') {
-                let name = source_name(&self.str_scratch[str_start..]).into_owned();
+                let spelling = self.str_scratch[str_start..].to_owned();
                 self.str_scratch.truncate(str_start);
                 // A `namespace.member` reference: a plain identifier followed by
                 // `.` and either `member(...)` (a namespaced function call) or
                 // `$var` (a namespaced variable). Only recognised when the `.`
                 // is directly followed by an identifier start or `$`; otherwise
                 // it is left for ordinary parsing.
+                let name = source_name_of_value(&spelling);
                 if let Some(expr) = self.try_parse_namespaced(&name, name_pos, name_mark)? {
                     return Ok(expr);
                 }
-                return Ok(self.plain_ident(&name));
+                return Ok(self.plain_ident(&spelling));
             }
             if next == Some('(') {
-                let name = source_name(&self.str_scratch[str_start..]).into_owned();
+                let name = source_name_of_value(&self.str_scratch[str_start..]).into_owned();
                 self.str_scratch.truncate(str_start);
                 return self.parse_call(name, name_pos, name_mark);
             }
@@ -1529,12 +1530,11 @@ impl Parser {
             // `ns.$var`
             Some('$') => {
                 self.sc.bump();
-                // Privacy is the LITERAL spelling (`ns.$\2d x` is an ordinary
-                // member for dart), and the caret covers the whole `ns.$name`
-                // reference as written.
-                let literally_private = matches!(self.sc.peek(), Some('-') | Some('_'));
+                // Privacy follows the DECODED name (`ns.$\2d x` is `ns.$-x`; Dart
+                // Sass 1.109.0, 2026-12-26), and the caret covers the whole
+                // `ns.$name` reference as written.
                 let name = self.read_variable_name()?;
-                if literally_private {
+                if is_private_name(&name) {
                     return Err(Error::at(
                         "Private members can't be accessed from outside their modules.",
                         name_pos,
@@ -1554,12 +1554,11 @@ impl Parser {
             Some(c) if c.is_ascii_alphabetic() || c == '-' || c == '_' || c == '\\' => {
                 let member_pos = self.sc.position();
                 let member_mark = self.sc.mark();
-                // Privacy is the LITERAL spelling, and the caret covers the
+                // Privacy follows the DECODED name, and the caret covers the
                 // member as written (an escape counts its source bytes).
-                let literally_private = matches!(self.sc.peek(), Some('-') | Some('_'));
                 let member = self.read_ident_name()?;
                 if self.sc.peek() == Some('(') {
-                    if literally_private {
+                    if is_private_name(&member) {
                         return Err(Error::at(
                             "Private members can't be accessed from outside their modules.",
                             member_pos,

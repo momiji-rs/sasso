@@ -339,7 +339,7 @@ impl<'a> Evaluator<'a> {
             return Err(self.error_at_call(msg));
         }
         let mut pos_iter = positional.drain(..).enumerate();
-        for param in params.params.iter() {
+        for (index, param) in params.params.iter().enumerate() {
             let (val, span) = if let Some((i, v)) = pos_iter.next() {
                 (v, spans.positional(i))
             } else if let Some(v) = keyword.remove(normalize_arg_name(&param.name).as_ref()) {
@@ -355,9 +355,10 @@ impl<'a> Evaluator<'a> {
                 // its primary span, with the declaration it was measured
                 // against beside it. Every call path pushes the call's frame
                 // before binding, so it is the innermost one.
-                return Err(
-                    self.error_at_call_with_declaration(format!("Missing argument ${}.", param.name), decl)
-                );
+                return Err(self.error_at_call_with_declaration(
+                    format!("Missing argument ${}.", params.display_name(index)),
+                    decl,
+                ));
             };
             if let Some(sc) = self.scopes.last() {
                 sc.borrow_mut().insert(param.name.as_ref().to_owned(), val);

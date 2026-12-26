@@ -5527,3 +5527,68 @@ fn attribute_name_escapes_preserve_namespace_boundaries() {
         )
     );
 }
+
+// Dart Sass 1.109.0, 2026-12-26: every spelling of a name is one name.
+#[test]
+fn an_escaped_hyphen_names_the_same_member() {
+    for src in [
+        r"$-foo:1;a{v:$\-foo}",
+        r"$-foo:1;a{v:$\2d foo}",
+        r"$\-foo:1;a{v:$_foo}",
+        r"$--foo:1;a{v:$-\-foo}",
+        r"$--foo:1;a{v:$\-\-foo}",
+        r"$-\31 a:1;a{v:$\-\31 a}",
+        r"a{$\-l:1;v:$-l}",
+        r"@function f($\-a){@return $-a}a{v:f($-a:1)}",
+        r"@function f($-a){@return $\-a}a{v:f($\2d a:1)}",
+        r#"@function f($-a){@return $\-a}a{v:f(("-a":1)...)}"#,
+        r"@function \-f(){@return 1}a{v:-f()}",
+        r"@function -f(){@return 1}a{v:\2d f()}",
+        r"@mixin \-m{v:1}a{@include -m}",
+        r"@mixin -m{v:1}a{@include \-m}",
+        // `_` folds to `-` before the escape positions are decided.
+        r"$_1:1;a{v:$\2d 1}",
+        r"$-\31 :1;a{v:$_1}",
+        r"$_:1;a{v:$\-}",
+        r"@function _1(){@return 1}a{v:-\31 ()}",
+        r"@function _(){@return 1}a{v:\-()}",
+        r"@mixin _1{v:1}a{@include -\31 }",
+        r"@mixin \-{v:1}a{@include _}",
+        r"@function f($_1){@return $_1}a{v:f($-\31 :1)}",
+        r#"@use "sass:math" as \-m;a{v:-m.div(2,2)}"#,
+        r#"@use "sass:math" as -m;a{v:\-m.div(2,2)}"#,
+    ] {
+        assert_eq!(css(src), "a {\n  v: 1;\n}\n", "{src}");
+    }
+    assert_eq!(
+        css(
+            r#"@use "sass:meta";$\-foo:1;a{x:meta.variable-exists("-foo");y:meta.variable-exists("\\-foo")}"#
+        ),
+        "a {\n  x: true;\n  y: false;\n}\n"
+    );
+    assert_eq!(
+        compile_err(r"@function f($\-a,$-a){@return 1}"),
+        "Error: Duplicate parameter."
+    );
+    assert_eq!(
+        css(
+            r#"@use "sass:meta";$_1:1;a{x:meta.variable-exists("_1");y:meta.variable-exists("-\\31 ");z:meta.variable-exists("-1")}"#
+        ),
+        "a {\n  x: true;\n  y: true;\n  z: false;\n}\n"
+    );
+    // The message quotes the declaration's own spelling.
+    assert_eq!(
+        compile_err(r"@function f($\-a){@return 1}a{v:f()}"),
+        r"Error: Missing argument $\-a."
+    );
+    assert_eq!(
+        compile_err("@function f($a_b){@return 1}a{v:f()}"),
+        "Error: Missing argument $a_b."
+    );
+    // A value keeps its spelling, a call does not.
+    assert_eq!(css(r"a{v:\-b;w:\-b(1)}"), "a {\n  v: \\-b;\n  w: -b(1);\n}\n");
+    assert_eq!(
+        css(r#"@#{x}y\-\31 z#{q}\@-1w{a:b}"#),
+        "@xy\\-\\31 zq\\@-1w {\n  a: b;\n}\n"
+    );
+}
