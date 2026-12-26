@@ -3453,6 +3453,75 @@ fn a_copied_module_of_only_extends_still_derives_them() {
     );
 }
 
+/// Whether a module counts as CSS depends on what it ran, not on what it
+/// prints: a copy without any leaves the enclosing block and the comments
+/// around it alone, and a copy of a rule that prints nothing splits both
+/// (review on #354). Expected output: dart-sass 1.109.0, 2026-12-26.
+#[test]
+fn a_module_that_prints_nothing_counts_as_css_only_if_it_ran_a_rule() {
+    let dir = std::env::temp_dir().join(format!("sasso_silent_modules_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for (name, text) in [
+        ("dep", ".dep {a: b}\n"),
+        ("vars", "$x: 1;\n"),
+        ("rule", ".e {}\n"),
+        ("media", "@media print {}\n"),
+        (
+            "copy_dep",
+            "@use \"sass:meta\";\n@include meta.load-css(\"dep\");\n",
+        ),
+        (
+            "copy_vars",
+            "@use \"sass:meta\";\n@include meta.load-css(\"vars\");\n",
+        ),
+        (
+            "copy_rule",
+            "@use \"sass:meta\";\n@include meta.load-css(\"rule\");\n",
+        ),
+    ] {
+        std::fs::write(dir.join(format!("_{name}.scss")), text).unwrap();
+    }
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let run = |entry: &str| compile(entry, &Options::default().with_importer(&imp)).expect("compile");
+    let nested = |load: &str| {
+        run(&format!(
+            "@use \"sass:meta\";\n@use \"vars\";\n@media print {{.l {{a: b; {load} c: d}}}}\n"
+        ))
+    };
+    let header = |m: &str| {
+        run(&format!(
+            "@use \"copy_dep\";\n/* c */\n@use \"{m}\";\n@use \"dep\";\n"
+        ))
+    };
+    let whole = "@media print {\n  .l {\n    a: b;\n    c: d;\n  }\n}";
+    let split = "@media print {\n  .l {\n    a: b;\n  }\n  .l {\n    c: d;\n  }\n}";
+    let got = [
+        ("load vars", nested("@include meta.load-css(\"vars\");"), whole),
+        (
+            "css vars",
+            nested("@include meta.css(meta.get-module(\"vars\"));"),
+            whole,
+        ),
+        ("import vars", nested("@import \"copy_vars\";"), whole),
+        ("load media", nested("@include meta.load-css(\"media\");"), whole),
+        ("load rule", nested("@include meta.load-css(\"rule\");"), split),
+        ("import rule", nested("@import \"copy_rule\";"), split),
+    ];
+    let last = ".dep {\n  a: b;\n}\n\n.dep {\n  a: b;\n}\n\n/* c */";
+    let between = ".dep {\n  a: b;\n}\n\n/* c */\n.dep {\n  a: b;\n}";
+    let headers = [
+        ("vars", header("vars"), last),
+        ("copy_vars", header("copy_vars"), last),
+        ("media", header("media"), between),
+        ("rule", header("rule"), between),
+        ("copy_rule", header("copy_rule"), between),
+    ];
+    let _ = std::fs::remove_dir_all(&dir);
+    for (what, got, want) in got.into_iter().chain(headers) {
+        assert_eq!(got, want, "{what}");
+    }
+}
+
 /// A canonical URL is opaque, so a module's may be empty. Its dependencies are
 /// still its own, not the entry stylesheet's (review on #354).
 #[test]

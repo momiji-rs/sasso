@@ -1297,6 +1297,12 @@ pub(crate) struct Evaluator<'a> {
     /// importer may give a module an empty canonical key, so
     /// `current_module` cannot tell.
     in_module: bool,
+    /// Whether the module being evaluated has produced a CSS node, as dart
+    /// counts them: a style rule or at-rule counts even when it prints
+    /// nothing, so this can be true for a module with no [`OutNode`]s.
+    has_css: bool,
+    /// Whether it has run a style rule, so whether it can hold an `@extend`.
+    has_rule: bool,
     /// Module dependency edges: user key -> the canonical keys it loads
     /// (via `@use`/`@forward`/`meta.load-css`). An extension whose origin can
     /// reach a module along these edges may rewrite that module's CSS.
@@ -1594,6 +1600,11 @@ struct Module {
     /// Whether this module or any it loads has CSS (dart's
     /// `transitivelyContainsCss`).
     contains_css: bool,
+    /// Whether this module itself ran a style rule. Its scope is then emitted
+    /// even without nodes: the extend pass derives a module's extensions there,
+    /// which can satisfy a mandatory target although nothing is printed. It
+    /// drops the empty scope with its separator.
+    has_rule: bool,
     /// Whether every key of `vars` is already canonical (no `_`), as of when
     /// it held this many keys. See [`Module::vars_canonical`].
     vars_canon: std::cell::Cell<(usize, bool)>,
@@ -2075,6 +2086,8 @@ impl<'a> Evaluator<'a> {
             forwarded_globals: HashMap::default(),
             current_module: String::new(),
             in_module: false,
+            has_css: false,
+            has_rule: false,
             module_deps: RefCell::new(HashMap::default()),
             module_dep_order: RefCell::new(HashMap::default()),
             load_css_copies: RefCell::new(Vec::new()),
@@ -3563,7 +3576,11 @@ impl<'a> Evaluator<'a> {
                         self.last_child_invisible = false;
                     }
                 }
-                Stmt::Rule(r) => self.eval_style_rule(r, parents, sink)?,
+                Stmt::Rule(r) => {
+                    self.has_css = true;
+                    self.has_rule = true;
+                    self.eval_style_rule(r, parents, sink)?;
+                }
                 Stmt::If(branches) => {
                     // Evaluate conditions top to bottom; run the first match's
                     // body in a fresh semi-global scope so an assignment to an
@@ -3724,11 +3741,13 @@ impl<'a> Evaluator<'a> {
                 }
                 Stmt::Import { args, .. } => self.eval_imports(args, parents, sink)?,
                 Stmt::AtRule(ar) => {
+                    self.has_css = true;
                     let lines = self.stamp(ar.lines);
                     self.eval_at_rule(&ar.name, &ar.prelude, ar.body.as_deref(), lines, parents, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::InterpAtRule(ar) => {
+                    self.has_css = true;
                     // The name resolves at eval time; `@keyframes` is the one
                     // rule whose special handling happens here (frame stops).
                     let resolved = self.eval_template(&ar.name)?;
@@ -3753,15 +3772,18 @@ impl<'a> Evaluator<'a> {
                     self.last_child_invisible = false;
                 }
                 Stmt::CssCustomAtRule(ar) => {
+                    self.has_css = true;
                     self.eval_css_custom_at_rule(&ar.name, &ar.prelude, &ar.body, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::Media(m) => {
+                    self.has_css = true;
                     let stamped = self.stamp(m.lines);
                     self.eval_media(&m.query, &m.body, stamped, parents, sink)?;
                     self.last_child_invisible = false;
                 }
                 Stmt::Supports(s) => {
+                    self.has_css = true;
                     let stamped = self.stamp(s.lines);
                     self.eval_supports(&s.condition, &s.body, stamped, parents, sink)?;
                     self.last_child_invisible = false;
@@ -3771,6 +3793,7 @@ impl<'a> Evaluator<'a> {
                     self.last_child_invisible = false;
                 }
                 Stmt::Keyframes(k) => {
+                    self.has_css = true;
                     let lines = self.stamp(k.lines);
                     self.eval_keyframes(&k.name, &k.prelude, &k.body, lines, sink)?;
                     self.last_child_invisible = false;

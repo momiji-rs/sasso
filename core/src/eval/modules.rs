@@ -1127,19 +1127,19 @@ impl<'a> Evaluator<'a> {
                     created.push(idx);
                 }
             }
-            // Always make a copy scope, even when `own_nodes` is empty:
-            // empty-rule-only modules (e.g. `%-empty {}`) still record
-            // visibility, and the extend pass derives the copy's extensions in
-            // its scope (see `claim_module_css`).
+            // Always allocate a copy scope even when `own_nodes` is empty so
+            // empty-rule-only modules (e.g. `%-empty {}`) still record visibility.
             let (copy_key, idx) = self.alloc_copy_scope(key, subtree_root, is_import);
             created.push(idx);
-            push_group(
-                out,
-                vec![OutNode::ModuleScope {
-                    key: copy_key,
-                    nodes: own_nodes,
-                }],
-            );
+            if module.has_rule || !own_nodes.is_empty() {
+                push_group(
+                    out,
+                    vec![OutNode::ModuleScope {
+                        key: copy_key,
+                        nodes: own_nodes,
+                    }],
+                );
+            }
             visited.insert(key.to_string(), created);
         }
         Ok(())
@@ -1168,14 +1168,15 @@ impl<'a> Evaluator<'a> {
                 PreamblePart::Dep(dep) => self.claim_module_css(dep, out)?,
             }
         }
-        // Also when empty: the extend pass derives a module's extensions in its
-        // scope, which can satisfy a mandatory target although nothing is
-        // emitted. It then drops the scope with its separator.
-        let scope = OutNode::ModuleScope {
-            key: key.to_string(),
-            nodes: own.to_vec(),
-        };
-        push_group(out, vec![scope]);
+        // An empty scope matters twice: for `Module::has_rule`, and to keep the
+        // comments before this load apart from those before the next one.
+        if module.contains_css {
+            let scope = OutNode::ModuleScope {
+                key: key.to_string(),
+                nodes: own.to_vec(),
+            };
+            push_group(out, vec![scope]);
+        }
         Ok(())
     }
 
@@ -1501,7 +1502,7 @@ impl<'a> Evaluator<'a> {
         };
         self.loading_reference = was_loading_reference;
         let (mut module, consumed) = evaluated?;
-        module.contains_css = css_buf.iter().any(|n| match n {
+        module.contains_css |= css_buf.iter().any(|n| match n {
             OutNode::ModuleDep(dep) => self
                 .module_cache
                 .borrow()
@@ -1594,6 +1595,8 @@ impl<'a> Evaluator<'a> {
         let saved_selector = self.current_selector.take();
         let saved_module = std::mem::replace(&mut self.current_module, key.to_string());
         let saved_in_module = std::mem::replace(&mut self.in_module, true);
+        let saved_has_css = std::mem::take(&mut self.has_css);
+        let saved_has_rule = std::mem::take(&mut self.has_rule);
         let saved_import_clone = self.import_clone.take();
         let saved_media_queries = std::mem::take(&mut self.media_queries);
         let saved_media_hoist = std::mem::take(&mut self.media_hoist);
@@ -1670,6 +1673,8 @@ impl<'a> Evaluator<'a> {
         self.current_selector = saved_selector;
         self.current_module = saved_module;
         self.in_module = saved_in_module;
+        let has_css = std::mem::replace(&mut self.has_css, saved_has_css);
+        let has_rule = std::mem::replace(&mut self.has_rule, saved_has_rule);
         self.import_clone = saved_import_clone;
         self.media_queries = saved_media_queries;
         self.media_hoist = saved_media_hoist;
@@ -1784,7 +1789,8 @@ impl<'a> Evaluator<'a> {
                 config_origin: std::cell::Cell::new(self.pending_config_id),
                 emitted_main: std::cell::Cell::new(false),
                 css: Vec::new(),
-                contains_css: false,
+                contains_css: has_css,
+                has_rule,
                 // (0, true) is right for an empty table and wrong for nothing:
                 // the first lookup that finds a different count recomputes it.
                 vars_canon: std::cell::Cell::new((0, true)),
