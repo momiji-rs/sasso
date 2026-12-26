@@ -5690,6 +5690,7 @@ fn preserved_math_calls_are_checked_calculations() {
             "Only 2 arguments allowed, but 3 were passed.",
         ),
         ("pow(1px + 1vw)", "2 arguments required, but only 1 was passed."),
+        ("pow(3)", "2 arguments required, but only 1 was passed."),
         ("hypot(1px + 1vw, 2px, 1s)", "2px and 1s are incompatible."),
         ("hypot(var(--x), 2px, 1)", "2px and 1 are incompatible."),
         (

@@ -141,16 +141,16 @@ impl<'a> Evaluator<'a> {
         for a in args {
             nodes.push(self.eval_calc_as(&a.value, false)?);
         }
-        // Every argument is a plain number: let the builtin compute.
-        if let Some(values) = calc_number_args(&nodes) {
-            return Ok(CalcCall::Args(values));
-        }
         // One `var()` may stand for several arguments (`pow(var(--both))`).
         if nodes.len() < required && !nodes.iter().any(|n| matches!(n, CalcNode::Str(_))) {
             return Err(Error::unpositioned(format!(
                 "{required} arguments required, but only {} was passed.",
                 nodes.len()
             )));
+        }
+        // Every argument is a plain number: let the builtin compute.
+        if let Some(values) = calc_number_args(&nodes) {
+            return Ok(CalcCall::Args(values));
         }
         // These combine their arguments, so the numbers among them must agree.
         if matches!(lname.as_str(), "atan2" | "hypot" | "mod" | "rem") {
