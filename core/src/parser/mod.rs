@@ -507,21 +507,36 @@ fn escaped_source_name(decoded: &str) -> String {
 /// a hyphen that no longer stands unescaped: `$_1` is `$-\31 ` and `$_` is
 /// `$\2d `, so those get the escape. Only a leading `_` does this; the string
 /// `"-1"` names nothing (Dart Sass 1.109.0, 2026-12-26).
+#[inline]
 pub(crate) fn fold_underscores(name: &str) -> std::borrow::Cow<'_, str> {
-    if !name.contains('_') {
-        return std::borrow::Cow::Borrowed(name);
+    if name.contains('_') {
+        std::borrow::Cow::Owned(folded_name(name))
+    } else {
+        std::borrow::Cow::Borrowed(name)
     }
-    std::borrow::Cow::Owned(match name.as_bytes() {
+}
+
+/// The allocating half of [`fold_underscores`], out of line so that the
+/// no-underscore case inlines into every lookup.
+fn folded_name(name: &str) -> String {
+    match name.as_bytes() {
         [b'_'] => "\\2d ".to_owned(),
         [b'_', digit @ b'0'..=b'9', ..] => format!("-\\{digit:x} {}", name[2..].replace('_', "-")),
         _ => name.replace('_', "-"),
-    })
+    }
 }
 
 /// Whether a source name, as [`source_name`] spells it, is private to its
 /// module. `\2d ` is the name `-`, the one private name that starts escaped.
+///
+/// A module listing asks this of every member, so it decides on the first byte.
+#[inline]
 pub(crate) fn is_private_name(name: &str) -> bool {
-    name.starts_with(['-', '_']) || name == "\\2d "
+    match name.as_bytes().first() {
+        Some(b'-' | b'_') => true,
+        Some(b'\\') => name == "\\2d ",
+        _ => false,
+    }
 }
 
 /// [`source_name`] for an identifier scanned as a VALUE, whose escapes are
