@@ -1261,6 +1261,10 @@ pub(crate) struct Evaluator<'a> {
     /// The canonical key of the module currently being evaluated (empty for
     /// the root stylesheet) — stamped onto each registered `@extend`.
     current_module: String,
+    /// Whether a module is being evaluated, not the entry stylesheet. An
+    /// importer may give a module an empty canonical key, so
+    /// `current_module` cannot tell.
+    in_module: bool,
     /// Module dependency edges: user key -> the canonical keys it loads
     /// (via `@use`/`@forward`/`meta.load-css`). An extension whose origin can
     /// reach a module along these edges may rewrite that module's CSS.
@@ -2034,6 +2038,7 @@ impl<'a> Evaluator<'a> {
             config_is_implicit: false,
             forwarded_globals: HashMap::default(),
             current_module: String::new(),
+            in_module: false,
             module_deps: RefCell::new(HashMap::default()),
             module_dep_order: RefCell::new(HashMap::default()),
             load_css_copies: RefCell::new(Vec::new()),
@@ -5517,7 +5522,19 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
     fn visit(nodes: Vec<OutNode>, imports: &mut Vec<OutNode>, css_seen: &mut bool) -> Vec<OutNode> {
         let mut rest: Vec<OutNode> = Vec::new();
         let mut iter = nodes.into_iter().peekable();
-        // Phase 1: pre-module comment runs and embedded upstream modules.
+        // A module whose whole CSS was pulled leaves the separators around it
+        // behind: the next group's is re-derived like the eval-time one.
+        let mut seam = false;
+        fn add(rest: &mut Vec<OutNode>, mut group: Vec<OutNode>, seam: &mut bool) {
+            if *seam {
+                trim_leading_blanks(&mut group);
+                *seam = group.is_empty();
+                push_group(rest, group);
+            } else {
+                rest.extend(group);
+            }
+        }
+        // Phase 1: pre-module comment runs and upstream modules.
         let mut pending: Vec<OutNode> = Vec::new();
         loop {
             match iter.peek() {
@@ -5533,15 +5550,21 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
                     if !*css_seen {
                         imports.extend(pending.drain(..).filter(|n| !matches!(n, OutNode::Blank)));
                     } else {
-                        rest.append(&mut pending);
+                        add(&mut rest, std::mem::take(&mut pending), &mut seam);
                     }
                     let inner_rest = visit(inner, imports, css_seen);
                     if !inner_rest.is_empty() {
                         *css_seen = true;
-                        rest.push(OutNode::ModuleScope {
+                        let scope = OutNode::ModuleScope {
                             key,
                             nodes: inner_rest,
-                        });
+                        };
+                        add(&mut rest, vec![scope], &mut seam);
+                    } else {
+                        while matches!(rest.last(), Some(OutNode::Blank)) {
+                            rest.pop();
+                        }
+                        seam = true;
                     }
                 }
                 _ => break,
@@ -5580,7 +5603,7 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
         if own.iter().any(|n| !matches!(n, OutNode::Blank)) {
             *css_seen = true;
         }
-        rest.extend(own);
+        add(&mut rest, own, &mut seam);
         rest
     }
     let original = normalize_out_of_order(std::mem::take(out));

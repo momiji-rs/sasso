@@ -990,7 +990,9 @@ impl<'a> Evaluator<'a> {
         visited: &mut HashMap<String, Vec<usize>>,
         reused: &mut crate::fxhash::FxHashSet<String>,
         out: &mut Vec<OutNode>,
-    ) {
+    ) -> Result<(), Error> {
+        // Modules cached one by one can form a chain deeper than any evaluation.
+        crate::stack::check()?;
         if let Some(existing_indices) = visited.get(key).cloned() {
             if reused.insert(key.to_string()) {
                 let caller = self.current_module.clone();
@@ -1014,10 +1016,10 @@ impl<'a> Evaluator<'a> {
                     .cloned()
                     .unwrap_or_default();
                 for d in deps {
-                    self.walk_subtree(&d, subtree_root, is_import, visited, reused, out);
+                    self.walk_subtree(&d, subtree_root, is_import, visited, reused, out)?;
                 }
             }
-            return;
+            return Ok(());
         }
         visited.insert(key.to_string(), Vec::new());
         let module = self.module_cache.borrow().get(key).cloned();
@@ -1029,7 +1031,7 @@ impl<'a> Evaluator<'a> {
                 match part {
                     PreamblePart::Comments(run) => push_group(out, run.to_vec()),
                     PreamblePart::Dep(dep) => {
-                        self.walk_subtree(dep, subtree_root, is_import, visited, reused, out)
+                        self.walk_subtree(dep, subtree_root, is_import, visited, reused, out)?;
                     }
                 }
             }
@@ -1068,36 +1070,40 @@ impl<'a> Evaluator<'a> {
             }
             visited.insert(key.to_string(), created);
         }
+        Ok(())
     }
 
-    /// The CSS module `key` adds to the MAIN tree when the entry stylesheet
-    /// loads it: its own, with every dependency not emitted there yet in the
-    /// place of the rule that loaded it (dart's `_combineCss` walk). `None` if
-    /// the module is already in the tree, or it and its dependencies are empty.
-    fn claim_module_css(&self, key: &str) -> Option<OutNode> {
-        let module = self.module_cache.borrow().get(key).cloned()?;
+    /// Append to `out` the CSS module `key` adds to the MAIN tree when the entry
+    /// stylesheet loads it: every dependency not emitted there yet in the place
+    /// of the rule that loads it, then its own (dart's `_combineCss` walk).
+    /// Nothing if the module is already in the tree. The scopes are siblings,
+    /// so later passes do not recurse once per module of a chain.
+    fn claim_module_css(&self, key: &str, out: &mut Vec<OutNode>) -> Result<(), Error> {
+        // Modules cached one by one can form a chain deeper than any evaluation.
+        crate::stack::check()?;
+        let Some(module) = self.module_cache.borrow().get(key).cloned() else {
+            return Ok(());
+        };
         if module.emitted_main.replace(true) {
-            return None;
+            return Ok(());
         }
-        let (preamble, own) = split_module_css(&module.css);
-        let mut nodes = Vec::with_capacity(module.css.len());
         // The separators around a dependency depend on whether it is emitted
         // here at all, so they are decided now and not when it was loaded.
+        let (preamble, own) = split_module_css(&module.css);
         for part in preamble {
             match part {
-                PreamblePart::Comments(run) => push_group(&mut nodes, run.to_vec()),
-                PreamblePart::Dep(dep) => {
-                    if let Some(scope) = self.claim_module_css(dep) {
-                        push_group(&mut nodes, vec![scope]);
-                    }
-                }
+                PreamblePart::Comments(run) => push_group(out, run.to_vec()),
+                PreamblePart::Dep(dep) => self.claim_module_css(dep, out)?,
             }
         }
-        push_group(&mut nodes, own.to_vec());
-        (!nodes.is_empty()).then(|| OutNode::ModuleScope {
-            key: key.to_string(),
-            nodes,
-        })
+        if !own.is_empty() {
+            let scope = OutNode::ModuleScope {
+                key: key.to_string(),
+                nodes: own.to_vec(),
+            };
+            push_group(out, vec![scope]);
+        }
+        Ok(())
     }
 
     /// Emit an ordinary `@use`/`@forward` of the cached module `key`. Only the
@@ -1105,22 +1111,25 @@ impl<'a> Evaluator<'a> {
     /// `meta.load-css` and `@import` copies, or in both, so its own CSS just
     /// marks where the dependency goes. That also holds each module's CSS once,
     /// however many modules share it.
-    fn emit_module_load(&self, key: &str, parents: &[String], sink: &mut Sink<'_>) {
-        if !self.current_module.is_empty() {
+    fn emit_module_load(&self, key: &str, parents: &[String], sink: &mut Sink<'_>) -> Result<(), Error> {
+        if self.in_module {
             match sink {
                 Sink::Top(out) => out.push(OutNode::ModuleDep(key.to_string())),
                 _ => debug_assert!(false, "`@use` and `@forward` are top-level rules"),
             }
-        } else if let Some(scope) = self.claim_module_css(key) {
-            splice_nodes(sink, reparent_nodes(vec![scope], parents));
+        } else {
+            let mut nodes = Vec::new();
+            self.claim_module_css(key, &mut nodes)?;
+            splice_nodes(sink, reparent_nodes(nodes, parents));
         }
+        Ok(())
     }
 
     /// The per-module copy scopes and subtree CSS for one forced re-emit. The
     /// loads of a module-loading `@import` share its visited map (a diamond's
     /// shared upstream emits once per import). Every `meta.load-css` walks the
     /// whole subtree, also inside such an `@import`.
-    fn clone_module_css(&mut self, key: &str, is_load_css: bool) -> Vec<OutNode> {
+    fn clone_module_css(&mut self, key: &str, is_load_css: bool) -> Result<Vec<OutNode>, Error> {
         let import = if is_load_css {
             None
         } else {
@@ -1130,7 +1139,7 @@ impl<'a> Evaluator<'a> {
         let mut visited = import.unwrap_or_default();
         let mut out = Vec::new();
         let mut reused = crate::fxhash::FxHashSet::default();
-        self.walk_subtree(key, key, is_import, &mut visited, &mut reused, &mut out);
+        self.walk_subtree(key, key, is_import, &mut visited, &mut reused, &mut out)?;
         trim_leading_blanks(&mut out);
         if is_import {
             self.import_clone = Some(visited);
@@ -1139,7 +1148,7 @@ impl<'a> Evaluator<'a> {
             let mut prev_rule = false;
             out = regroup_load_css_copy(out, &mut prev_rule);
         }
-        out
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1296,10 +1305,10 @@ impl<'a> Evaluator<'a> {
                 // extensions apply to them (caller -> copy edges), each module's
                 // own extensions apply to its own clone, and other loaders'
                 // extensions do not (dart `_combineCss` with `clone: true`).
-                let nodes = self.clone_module_css(&key, is_load_css);
+                let nodes = self.clone_module_css(&key, is_load_css)?;
                 splice_nodes(sink, reparent_nodes(nodes, parents));
             } else {
-                self.emit_module_load(&key, parents, sink);
+                self.emit_module_load(&key, parents, sink)?;
             }
             push_run(sink, own_run);
             return Ok((existing, consumed));
@@ -1421,10 +1430,10 @@ impl<'a> Evaluator<'a> {
         // an ordinary `@use`/`@forward` load wraps its own CSS in its module
         // scope.
         if force_reemit {
-            let nodes = self.clone_module_css(&key, is_load_css);
+            let nodes = self.clone_module_css(&key, is_load_css)?;
             splice_nodes(sink, reparent_nodes(nodes, parents));
         } else {
-            self.emit_module_load(&key, parents, sink);
+            self.emit_module_load(&key, parents, sink)?;
         }
         push_run(sink, held_run);
         Ok((module, consumed))
@@ -1480,6 +1489,7 @@ impl<'a> Evaluator<'a> {
         let saved_consumed = std::mem::take(&mut self.consumed_config);
         let saved_selector = self.current_selector.take();
         let saved_module = std::mem::replace(&mut self.current_module, key.to_string());
+        let saved_in_module = std::mem::replace(&mut self.in_module, true);
         let saved_import_clone = self.import_clone.take();
         let saved_media_queries = std::mem::take(&mut self.media_queries);
         let saved_media_hoist = std::mem::take(&mut self.media_hoist);
@@ -1555,6 +1565,7 @@ impl<'a> Evaluator<'a> {
         self.consumed_config = saved_consumed;
         self.current_selector = saved_selector;
         self.current_module = saved_module;
+        self.in_module = saved_in_module;
         self.import_clone = saved_import_clone;
         self.media_queries = saved_media_queries;
         self.media_hoist = saved_media_hoist;

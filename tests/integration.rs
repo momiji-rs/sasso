@@ -3252,6 +3252,20 @@ fn a_module_reached_several_ways_is_emitted_where_dart_puts_it() {
              \x20 t: t;\n\
              }",
         ),
+        // A module that holds only a hoisted `@import` leaves no blank line.
+        (
+            &[("dep", ".dep {a: b}\n"), ("lib", "@use \"dep\";\n@import \"x.css\";\n")],
+            "@use \"lib\";\n@import \"y.css\";\n.root {c: d}\n",
+            "@import \"x.css\";\n\
+             @import \"y.css\";\n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             .root {\n\
+             \x20 c: d;\n\
+             }",
+        ),
         // Every `meta.load-css` in an imported file that loads modules emits.
         (
             &[
@@ -3369,6 +3383,71 @@ fn a_layered_module_graph_does_not_grow_exponentially() {
         .expect("spawn");
     run.join().expect("both loads compile");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Modules cached leaf-first are each evaluated at a shallow depth, yet a later
+/// load of the last one walks the whole chain. Past the stack limit that is
+/// `Stack Overflow`, not an abort (review on #354).
+#[test]
+fn a_chain_of_cached_modules_past_the_stack_limit_is_an_error() {
+    const LEVELS: usize = 1500;
+    let dir = std::env::temp_dir().join(format!("sasso_cached_chain_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    // Every second module loaded in turn keeps each evaluation shallow.
+    let mut entry = String::from("@use \"sass:meta\";\n");
+    std::fs::write(dir.join("_l0.scss"), "").unwrap();
+    for i in 1..=LEVELS {
+        std::fs::write(dir.join(format!("_l{i}.scss")), format!("@use \"l{}\";\n", i - 1)).unwrap();
+    }
+    for i in (0..=LEVELS).step_by(2) {
+        entry.push_str(&format!("@include meta.load-css(\"l{i}\");\n"));
+    }
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let options = Options::default().with_importer(&imp).with_stack_limit(200 << 10);
+    let err = compile(&entry, &options).expect_err("the chain is too deep");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(err.to_string().contains("Stack Overflow"), "{err}");
+}
+
+/// A canonical URL is opaque, so a module's may be empty. Its dependencies are
+/// still its own, not the entry stylesheet's (review on #354).
+#[test]
+fn a_module_with_an_empty_canonical_url_is_not_the_entry() {
+    struct Imp;
+    impl sasso::Importer for Imp {
+        fn canonicalize(
+            &self,
+            url: &str,
+            _: &sasso::CanonicalizeContext<'_>,
+        ) -> Result<Option<sasso::CanonicalUrl>, sasso::ImporterError> {
+            Ok(Some(sasso::CanonicalUrl::new(if url == "empty" {
+                ""
+            } else {
+                url
+            })))
+        }
+        fn load(
+            &self,
+            url: &sasso::CanonicalUrl,
+        ) -> Result<Option<sasso::ImporterResult>, sasso::ImporterError> {
+            let text = match url.as_str() {
+                "" => "@use \"dep\";\n.empty {a: b}\n",
+                "copy" => "@use \"sass:meta\";\n@include meta.load-css(\"empty\");\n",
+                _ => ".dep {a: b}\n",
+            };
+            Ok(Some(sasso::ImporterResult {
+                contents: text.to_string(),
+                syntax: sasso::Syntax::Scss,
+                source_map_url: None,
+            }))
+        }
+    }
+    let css = compile(
+        "@use \"copy\";\n@use \"dep\";\n",
+        &Options::default().with_importer(&Imp),
+    )
+    .expect("compile");
+    assert_eq!(css.matches(".dep").count(), 2, "{css}");
 }
 
 /// A first-class module (dart-sass 1.105, #281): `meta.get-module`, what it
