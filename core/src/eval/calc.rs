@@ -39,8 +39,16 @@ fn verify_calc_numbers(nodes: &[CalcNode]) -> Result<(), Error> {
             n.to_css(false)
         )));
     }
-    for (i, a) in numbers.iter().enumerate() {
-        for b in &numbers[i + 1..] {
+    // Only the unit matters, so one number stands for all that share it: a long
+    // `hypot()` stays linear, and the first clashing pair is the same.
+    let mut distinct: Vec<&Number> = Vec::new();
+    for n in numbers {
+        if !distinct.iter().any(|d| d.unit() == n.unit()) {
+            distinct.push(n);
+        }
+    }
+    for (i, a) in distinct.iter().enumerate() {
+        for b in &distinct[i + 1..] {
             if a.is_unitless() != b.is_unitless() || crate::value::calc_units_incompatible(a.unit(), b.unit())
             {
                 return Err(calc_incompatible(a, b, Pos::NONE));
