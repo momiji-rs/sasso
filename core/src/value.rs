@@ -235,7 +235,7 @@ fn declared_name<'a>(
     name: &'a str,
 ) -> std::borrow::Cow<'a, str> {
     match user.and_then(|u| u.downcast_ref::<crate::eval::UserCallable>()) {
-        Some(c) => std::borrow::Cow::Owned(c.def.name.replace('_', "-")),
+        Some(c) => crate::parser::fold_underscores(&c.def.name),
         None => std::borrow::Cow::Borrowed(name),
     }
 }

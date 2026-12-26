@@ -17,6 +17,9 @@ from the earlier pin.
 | `--fatal-deprecation=1.107.0,-import` | Dart Sass accepts exclusions. Sasso does not implement this CLI flag. |
 | `meta.inspect(color.hwb(0, 150%, -20%))` | The native 1.109.0 CLI writes `115.38461538461537%` for whiteness inside the inspected string. Sasso rounds it to `115.3846153846%`. Direct CSS output agrees. |
 | Tight `+`/`-` in calculation functions (2026-12-26, also against 2.3.0) | Dart Sass checks the spacing once the function is resolved. It rejects `min(1+2, 4)` and `pow(1+2, 2)`, and accepts `calc(min(1+2))` when a user `@function` replaces `min`. Sasso checks only while parsing inside `calc()`, so it compiles the first two and rejects the last. |
+| An undefined function whose name needs an escape, `a { b: \31 b(4) }` or a private-use name before `(` (npm CLI, 2026-12-26) | Dart Sass 1.109.0 writes the decoded name (`1b(4)`) and `\e000(1)`. Sasso keeps `\31 b(4)` and writes `\e000 (1)`. |
+| `meta.variable-exists("_\\31 ")` with `$_1` defined (npm CLI, 2026-12-26) | Dart Sass 1.109.0 returns false for this non-canonical spelling. Sasso returns true. |
+| `a { b: r\65 d }` (npm CLI, 2026-12-26) | Dart Sass 1.109.0 keeps the escaped identifier. Sasso reads it as the color and writes `red`. |
 | Five pinned framework entry points | All five expanded outputs matched. Bootstrap's compressed comment indentation and both external maps still differ. See [the framework comparison](dart-sass-2.md). |
 
 ## Earlier measurements

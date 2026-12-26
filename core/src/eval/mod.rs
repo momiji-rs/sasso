@@ -8022,17 +8022,13 @@ fn forward_var_visibility(
 fn normalize_var_name(name: &str) -> Cow<'_, str> {
     // `-`/`_` are interchangeable; borrow when there is nothing to replace
     // (the overwhelmingly common case).
-    if name.contains('_') {
-        Cow::Owned(name.replace('_', "-"))
-    } else {
-        Cow::Borrowed(name)
-    }
+    crate::parser::fold_underscores(name)
 }
 
 /// Whether a member name is private (dart-sass: a leading `-` or `_`), so it is
 /// not accessible across module boundaries.
 fn is_private_member(name: &str) -> bool {
-    name.starts_with('-') || name.starts_with('_')
+    crate::parser::is_private_name(name)
 }
 
 /// Whether `module` exposes `name` as a built-in mixin, from the same table
