@@ -1,9 +1,9 @@
 //! Live parity tests against dart-sass.
 //!
-//! These are **opt-in**: they only run when `SASSO_PARITY=1` is set and
-//! a dart-sass CLI is reachable (via `$SASS_BIN`, default `npx --yes sass@1.109.0`).
-//! Otherwise each test returns early so a plain `cargo test` stays fast and
-//! offline. CI sets the env var and installs dart-sass.
+//! Set `SASSO_PARITY=1` to run live comparisons against `$SASS_BIN`
+//! (default `npx --yes sass@1.109.0`). When enabled, the CSS assertions
+//! require successful reference compilation in each output style.
+//! Without the flag the live comparisons stay offline.
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -65,10 +65,8 @@ fn assert_parity(scss: &str) {
         return;
     }
     let ours = compile(scss, &Options::default()).expect("our compile failed");
-    match dart_sass(scss) {
-        Some(theirs) => assert_eq!(ours, theirs, "\n--- scss ---\n{scss}\n"),
-        None => eprintln!("skipping parity case: dart-sass unavailable"),
-    }
+    let theirs = dart_sass(scss).expect("Dart Sass failed to compile expanded reference CSS");
+    assert_eq!(ours, theirs, "\n--- scss (expanded) ---\n{scss}\n");
 }
 
 /// Assert both sasso and dart-sass REJECT `scss` (error-spec parity).
@@ -103,12 +101,8 @@ fn assert_parity_compressed(scss: &str) {
     }
     let ours =
         compile(scss, &Options::default().with_style(OutputStyle::Compressed)).expect("our compile failed");
-    match dart_sass_compressed(scss) {
-        // `dart_sass_styled` already strips the CLI's trailing newline, and our
-        // compressed output never has one, so compare the bytes directly.
-        Some(theirs) => assert_eq!(ours, theirs, "\n--- scss (compressed) ---\n{scss}\n"),
-        None => eprintln!("skipping compressed parity case: dart-sass unavailable"),
-    }
+    let theirs = dart_sass_compressed(scss).expect("Dart Sass failed to compile compressed reference CSS");
+    assert_eq!(ours, theirs, "\n--- scss (compressed) ---\n{scss}\n");
 }
 
 /// Compressed legacy-color serialization must match dart-sass byte-for-byte:
