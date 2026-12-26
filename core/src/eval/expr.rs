@@ -636,7 +636,10 @@ impl<'a> Evaluator<'a> {
                 // changes the two calc-specific behaviours above.
                 if facts.pure_calc_math && is_calculation && !args.iter().any(|a| a.splat || a.name.is_some())
                 {
-                    match self.try_eval_calc_math_call(name, args)? {
+                    let call = self
+                        .try_eval_calc_math_call(name, args)
+                        .map_err(|e| e.or_at(*pos, *length))?;
+                    match call {
                         CalcCall::Preserved(v) => return Ok(v),
                         CalcCall::Args(values) => calc_args = Some(values),
                     }

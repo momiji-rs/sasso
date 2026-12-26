@@ -5674,6 +5674,46 @@ fn calculations_keep_unfolded_sums_and_yield_to_shadowing_functions() {
     }
 }
 
+/// A preserved math call is a calculation, and is still checked for its
+/// argument count and for numbers that cannot meet. Measured with dart-sass
+/// 1.109.0 on 2026-12-26.
+#[test]
+fn preserved_math_calls_are_checked_calculations() {
+    for (call, message) in [
+        (
+            "sqrt(1px + 1vw, 2)",
+            "Only 1 argument allowed, but 2 were passed.",
+        ),
+        ("sqrt(var(--x), 2)", "Only 1 argument allowed, but 2 were passed."),
+        (
+            "pow($missing, 1, 2)",
+            "Only 2 arguments allowed, but 3 were passed.",
+        ),
+        ("pow(1px + 1vw)", "2 arguments required, but only 1 was passed."),
+        ("hypot(1px + 1vw, 2px, 1s)", "2px and 1s are incompatible."),
+        ("hypot(var(--x), 2px, 1)", "2px and 1 are incompatible."),
+        (
+            "mod(var(--x), 1px*1px)",
+            "Number calc(1px * 1px) isn't compatible with CSS calculations.",
+        ),
+        (
+            "sqrt(var(--x)) + 1",
+            "Undefined operation \"sqrt(var(--x)) + 1\".",
+        ),
+        ("sqrt()", "Missing argument."),
+    ] {
+        let source = format!("a {{b: {call}}}");
+        let error = compile(&source, &Options::default()).expect_err(call).to_string();
+        assert!(error.contains(message), "{call}: {error}");
+    }
+    let source = "@use \"sass:meta\"; a {b: meta.type-of(sqrt(1px + 1vw)); \
+                  c: meta.calc-name(sin(var(--x))); d: pow(var(--both)); e: mod(1px + 1vw, 1s)}";
+    assert_eq!(
+        compile(source, &Options::default()).unwrap(),
+        "a {\n  b: calculation;\n  c: \"sin\";\n  d: pow(var(--both));\n  e: mod(1px + 1vw, 1s);\n}"
+    );
+}
+
 /// A host function takes precedence over a calculation of its name, as
 /// `Options::with_function` documents. sasso's own rule: dart-sass's
 /// `functions` never replace one.

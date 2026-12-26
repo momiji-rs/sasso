@@ -47,7 +47,9 @@ Conformance is tracked separately as a ratchet against the official
   cannot use is now reported with Dart Sass's message instead of being
   evaluated again.
 - `sqrt(1px + 1vw)` and the other math calculations keep a sum they cannot
-  fold instead of failing. A user-defined `calc()` now also applies inside
+  fold instead of failing. A math call left in the CSS, such as
+  `sqrt(var(--x))`, is a calculation to `meta.type-of()` and has its argument
+  count and units checked. A user-defined `calc()` now also applies inside
   `min()`, `round()`, `pow()` and the rest.
 - After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
   the module's function, with its errors, instead of the CSS calculation. A

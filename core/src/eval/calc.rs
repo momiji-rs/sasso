@@ -23,6 +23,33 @@ pub(super) fn calc_node_arg(node: &CalcNode) -> Value {
     }
 }
 
+/// Reject numbers no calculation could combine: complex units, or two units
+/// known to differ in kind (dart-sass `_verifyCompatibleNumbers`).
+fn verify_calc_numbers(nodes: &[CalcNode]) -> Result<(), Error> {
+    let numbers: Vec<&Number> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            CalcNode::Number(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    if let Some(n) = numbers.iter().find(|n| n.has_complex_units()) {
+        return Err(Error::unpositioned(format!(
+            "Number {} isn't compatible with CSS calculations.",
+            n.to_css(false)
+        )));
+    }
+    for (i, a) in numbers.iter().enumerate() {
+        for b in &numbers[i + 1..] {
+            if a.is_unitless() != b.is_unitless() || crate::value::calc_units_incompatible(a.unit(), b.unit())
+            {
+                return Err(calc_incompatible(a, b, Pos::NONE));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The arguments as values, if every one folded to a number.
 pub(super) fn calc_number_args(nodes: &[CalcNode]) -> Option<Vec<Value>> {
     nodes
@@ -82,6 +109,24 @@ impl<'a> Evaluator<'a> {
         name: &str,
         args: &[CallArg],
     ) -> Result<CalcCall, Error> {
+        let lname = name.to_ascii_lowercase();
+        let (required, allowed) = match lname.as_str() {
+            "atan2" | "mod" | "pow" | "rem" => (2, 2),
+            "log" => (1, 2),
+            "hypot" => (1, usize::MAX),
+            _ => (1, 1),
+        };
+        // The syntax alone decides these, before any argument is evaluated.
+        if args.is_empty() {
+            return Err(Error::unpositioned("Missing argument."));
+        }
+        if args.len() > allowed {
+            return Err(Error::unpositioned(format!(
+                "Only {allowed} argument{} allowed, but {} were passed.",
+                if allowed == 1 { "" } else { "s" },
+                args.len()
+            )));
+        }
         let mut nodes = Vec::with_capacity(args.len());
         for a in args {
             nodes.push(self.eval_calc_as(&a.value, false)?);
@@ -90,11 +135,20 @@ impl<'a> Evaluator<'a> {
         if let Some(values) = calc_number_args(&nodes) {
             return Ok(CalcCall::Args(values));
         }
-        let lname = name.to_ascii_lowercase();
-        let parts: Vec<String> = nodes.iter().map(|n| n.to_calc_css(self.compressed())).collect();
-        Ok(CalcCall::Preserved(Value::Str(SassStr {
-            text: format!("{lname}({})", parts.join(self.calc_arg_sep())).into(),
-            quoted: false,
+        // One `var()` may stand for several arguments (`pow(var(--both))`).
+        if nodes.len() < required && !nodes.iter().any(|n| matches!(n, CalcNode::Str(_))) {
+            return Err(Error::unpositioned(format!(
+                "{required} arguments required, but only {} was passed.",
+                nodes.len()
+            )));
+        }
+        // These combine their arguments, so the numbers among them must agree.
+        if matches!(lname.as_str(), "atan2" | "hypot" | "mod" | "rem") {
+            verify_calc_numbers(&nodes)?;
+        }
+        Ok(CalcCall::Preserved(Value::calc(CalcNode::Func {
+            name: lname,
+            args: nodes.into(),
         })))
     }
 
