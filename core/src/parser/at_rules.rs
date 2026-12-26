@@ -2065,7 +2065,6 @@ impl Parser {
     /// Parse a media-feature expression (a SassScript expression that stops
     /// before a top-level comparison operator: the additive level).
     fn media_expression(&mut self) -> Result<Expr, Error> {
-        let mut chain = crate::stack::Chain::new();
         self.skip_media_ws();
         // `=` directly here (e.g. after `<` with a space) is invalid.
         if matches!(self.sc.peek(), Some('=')) {
@@ -2077,6 +2076,12 @@ impl Parser {
         // second operand, so the feature renders `(color)`), while range
         // syntax `(width > 0)` still leaves the comparison to the media
         // grammar (the additive operand never consumes those).
+        self.slash_list_of(Self::media_or_chain)
+    }
+
+    /// The `or` level of [`Self::media_expression`].
+    fn media_or_chain(&mut self) -> Result<Expr, Error> {
+        let mut chain = crate::stack::Chain::new();
         let mut lhs = self.media_and_chain()?;
         loop {
             let mark = self.sc.mark();
@@ -2103,14 +2108,14 @@ impl Parser {
     /// The `and` level of [`Self::media_expression`], over additive operands.
     fn media_and_chain(&mut self) -> Result<Expr, Error> {
         let mut chain = crate::stack::Chain::new();
-        let mut lhs = self.slash_list_of(Self::additive)?;
+        let mut lhs = self.additive()?;
         loop {
             let mark = self.sc.mark();
             self.skip_ws_inline();
             if !self.plain_css && self.try_keyword("and") {
                 self.skip_ws_inline();
                 let pos = self.sc.position();
-                let rhs = self.slash_list_of(Self::additive)?;
+                let rhs = self.additive()?;
                 chain.level(self.sc.position())?;
                 lhs = Expr::Binary {
                     op: BinOp::And,

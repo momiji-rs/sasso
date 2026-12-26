@@ -5544,3 +5544,58 @@ fn slash_separated_channels_need_two_elements() {
         );
     }
 }
+
+/// An argument of a calculation function is evaluated once, and a `sass:math`
+/// member loaded with `as *` is the module's function rather than the CSS
+/// calculation. Measured with dart-sass 1.109.0 on 2026-12-26.
+#[test]
+fn calculation_functions_evaluate_arguments_once_and_yield_to_modules() {
+    #[rustfmt::skip]
+    let cases = [
+        (
+            r##"$n: 0; @function tick() {$n: $n + 1 !global; @return $n} a {b: min(tick(), 99); c: max(tick() + 1px, 1); d: round(tick()); e: round(up, tick(), 1); f: pow(tick(), 2); g: hypot(tick(), 2); h: $n}"##,
+            r##"a {
+  b: 1;
+  c: 3px;
+  d: 3;
+  e: 4;
+  f: 25;
+  g: 6.3245553203;
+  h: 6;
+}"##,
+        ),
+        (
+            r##"@use "sass:math" as *; a {b: pow(7 % 4, 2); c: clamp(1, 2, 9); d: max(1px + 2, 1)}"##,
+            r##"a {
+  b: 9;
+  c: 2;
+  d: 3px;
+}"##,
+        ),
+    ];
+    for (source, css) in cases {
+        assert_eq!(compile(source, &Options::default()).unwrap(), css, "{source}");
+    }
+    for (call, message) in [
+        ("clamp(1, 1 + var(--x), 9)", "$number: 1var(--x) is not a number."),
+        ("sqrt(var(--x))", "$number: var(--x) is not a number."),
+        ("min(1, 1 + var(--x))", "1var(--x) is not a number."),
+    ] {
+        let source = format!("@use \"sass:math\" as *; a {{b: {call}}}");
+        let error = compile(&source, &Options::default()).expect_err(call).to_string();
+        assert!(error.contains(message), "{call}: {error}");
+    }
+}
+
+/// A host function takes precedence over a calculation of its name, as
+/// `Options::with_function` documents. sasso's own rule: dart-sass's
+/// `functions` never replace one.
+#[test]
+fn a_host_function_replaces_a_calculation() {
+    let host: sasso::HostFunction = std::rc::Rc::new(|_| Err("the host ran".to_string()));
+    let options = Options::default().with_function("pow($x, $y)", host);
+    for call in ["pow(3, 2)", "pow(var(--x), 2)"] {
+        let error = compile(&format!("a {{b: {call}}}"), &options).expect_err(call);
+        assert!(error.to_string().contains("the host ran"), "{call}: {error}");
+    }
+}

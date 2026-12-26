@@ -41,6 +41,13 @@ Conformance is tracked separately as a ratchet against the official
 - `rgb()`, `hsl()` and `hwb()` reject a slash-separated channels list that
   does not have exactly two elements, as Dart Sass 1.109.0 does.
   `rgb(list.slash(1, 2, 3))` used to compile to `rgb(1, 2, 3)`.
+- `min()`, `max()`, `round()`, `pow()` and the other calculation functions
+  evaluate each argument once. `min(next-id(), 99)` used to call `next-id()`
+  twice and use the second result.
+- After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
+  the module's function, with its errors, instead of the CSS calculation. A
+  function registered with `Options::with_function` likewise replaces a
+  calculation of its name for every argument, as documented.
 
 ## [0.23.4] - 2026-12-24
 

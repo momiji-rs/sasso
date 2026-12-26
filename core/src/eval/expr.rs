@@ -1,3 +1,4 @@
+use super::calc::{calc_node_arg, calc_number_args, CalcCall};
 use super::*;
 
 /// Where each `#{…}` in a template landed in its output: `(char start, char
@@ -421,7 +422,7 @@ impl<'a> Evaluator<'a> {
                             .map(Value::without_slash);
                     }
                 }
-                let node = self.eval_calc(inner)?;
+                let node = self.eval_calc_as(inner, false)?;
                 // Inside a `@supports` declaration the calculation is kept
                 // unsimplified: the `calc()` wrapper is always preserved (even
                 // around a single number), matching dart-sass `simplify: false`.
@@ -599,9 +600,26 @@ impl<'a> Evaluator<'a> {
                 if facts.calc && args.is_empty() {
                     return Err(Error::at("Missing argument.", *pos));
                 }
+                // Which callable the name means is settled here, before any
+                // argument is read as a calculation's: a module member or a host
+                // function takes ordinary SassScript (`@use "sass:math" as *`
+                // makes `clamp(1, 1 + var(--x), 9)` an error).
+                let is_calculation = via_star.is_none()
+                    && (facts.min_max
+                        || facts.round
+                        || facts.abs
+                        || facts.clamp
+                        || facts.pure_calc_math
+                        || facts.calc_size
+                        || facts.calc_function)
+                    && !(!self.options.functions.is_empty() && {
+                        let norm = crate::host_fn::normalize_name(canonical);
+                        self.options.functions.iter().any(|f| f.name == norm)
+                    });
+                let mut calc_args: Option<Vec<Value>> = None;
                 // The pure CSS-calculation functions are parsed as
                 // calculations, which cannot take a `...` rest argument.
-                if facts.calc_function && args.iter().any(|a| a.splat) {
+                if is_calculation && facts.calc_function && args.iter().any(|a| a.splat) {
                     return Err(Error::at("Rest arguments can't be used with calculations.", *pos));
                 }
                 // The single-/double-argument math calculations (`sin`, `cos`,
@@ -616,14 +634,17 @@ impl<'a> Evaluator<'a> {
                 // argument reduces to a plain number the normal builtin path
                 // computes the result (and applies its unit checks), so this only
                 // changes the two calc-specific behaviours above.
-                if facts.pure_calc_math && !has_user_fn && !args.iter().any(|a| a.splat || a.name.is_some()) {
-                    if let Some(v) = self.try_eval_calc_math_call(name, args, *pos)? {
-                        return Ok(v);
+                if facts.pure_calc_math && is_calculation && !args.iter().any(|a| a.splat || a.name.is_some())
+                {
+                    match self.try_eval_calc_math_call(name, args)? {
+                        CalcCall::Preserved(v) => return Ok(v),
+                        CalcCall::Args(values) => calc_args = Some(values),
+                        CalcCall::Fallback => {}
                     }
                 }
                 // `calc-size()` is a two-argument calculation: a sizing keyword
                 // (or `var()`/calculation) plus a calculation, always preserved.
-                if facts.calc_size && !has_user_fn && !args.iter().any(|a| a.splat || a.name.is_some()) {
+                if facts.calc_size && is_calculation && !args.iter().any(|a| a.splat || a.name.is_some()) {
                     return self.eval_calc_size(args, *pos);
                 }
                 // A three-argument `clamp()` evaluates its bounds and value as
@@ -632,7 +653,7 @@ impl<'a> Evaluator<'a> {
                 // arithmetic. Other arities (a preserved single argument, or an
                 // arity error) fall through to the builtin.
                 if facts.clamp
-                    && !has_user_fn
+                    && is_calculation
                     && args.len() == 3
                     && !args.iter().any(|a| a.splat || a.name.is_some())
                 {
@@ -647,13 +668,13 @@ impl<'a> Evaluator<'a> {
                 // number, so the deprecated `math.abs` global handles it as
                 // before (`abs(1 + 1px)` -> `2px`, `abs(-3) -> 3`).
                 if facts.abs
-                    && !has_user_fn
+                    && is_calculation
                     && args.len() == 1
                     && args[0].name.is_none()
                     && !args[0].splat
                     && expr_contains_calc_substitution(&args[0].value)
                 {
-                    let node = self.eval_calc(&args[0].value)?;
+                    let node = self.eval_calc_as(&args[0].value, true)?;
                     return Ok(Value::Str(SassStr {
                         text: format!("abs({})", node.to_calc_css(self.compressed())).into(),
                         quoted: false,
@@ -669,7 +690,7 @@ impl<'a> Evaluator<'a> {
                 // to the legacy one-argument `math.round` (arity errors and
                 // all).
                 if facts.round
-                    && !has_user_fn
+                    && is_calculation
                     && (1..=3).contains(&args.len())
                     && !args.iter().any(|a| a.splat || a.name.is_some())
                 {
@@ -685,10 +706,10 @@ impl<'a> Evaluator<'a> {
                             ));
                         }
                         // A single argument falls through to the legacy builtin.
-                    } else if let Ok(nodes) =
-                        args.iter()
-                            .map(|a| self.eval_calc(&a.value))
-                            .collect::<Result<Vec<CalcNode>, Error>>()
+                    } else if let Ok(nodes) = args
+                        .iter()
+                        .map(|a| self.eval_calc_as(&a.value, true))
+                        .collect::<Result<Vec<CalcNode>, Error>>()
                     {
                         let simplified = |i: usize, n: &CalcNode| match n {
                             CalcNode::Number(_) => true,
@@ -712,7 +733,8 @@ impl<'a> Evaluator<'a> {
                                 args: nodes.into(),
                             }));
                         }
-                        // Fall through to the normal builtin path below.
+                        // The normal builtin path below computes it.
+                        calc_args = Some(nodes.iter().map(calc_node_arg).collect());
                     }
                 }
                 // `min`/`max` are likewise CSS calculations: their arguments
@@ -723,17 +745,18 @@ impl<'a> Evaluator<'a> {
                 // before, and SassScript-only operators (`7 % 3`) keep the
                 // whole call on the legacy path.
                 if facts.min_max
-                    && !has_user_fn
+                    && is_calculation
                     && !args.is_empty()
                     && !args.iter().any(|a| a.splat || a.name.is_some())
                     && !args.iter().any(|a| expr_has_non_calc_op(&a.value))
                 {
                     if let Ok(nodes) = args
                         .iter()
-                        .map(|a| self.eval_calc(&a.value))
+                        .map(|a| self.eval_calc_as(&a.value, true))
                         .collect::<Result<Vec<CalcNode>, Error>>()
                     {
-                        if !nodes.iter().all(|n| matches!(n, CalcNode::Number(_))) {
+                        calc_args = calc_number_args(&nodes);
+                        if calc_args.is_none() {
                             // A preserved min/max is a first-class Calculation
                             // (`meta.calc-name`/`calc-args` see it).
                             return Ok(Value::calc(CalcNode::Func {
@@ -746,13 +769,10 @@ impl<'a> Evaluator<'a> {
                 }
                 // Evaluate args, expanding any `...` splat into positional /
                 // keyword arguments.
-                let is_calculation = via_star.is_none()
-                    && (facts.min_max || facts.round || facts.abs || facts.clamp || facts.pure_calc_math);
-                let calc_args = if is_calculation {
-                    self.eval_slash_list_calc_args(args)?
-                } else {
-                    None
-                };
+                if calc_args.is_none() && is_calculation {
+                    let legacy = facts.min_max || facts.round || facts.abs;
+                    calc_args = self.eval_slash_list_calc_args(args, legacy)?;
+                }
                 let (mut pos_args, mut named, call_sep) = match calc_args {
                     Some(values) => (values, Vec::new(), ListSep::Comma),
                     None => self.eval_call_args(args)?,

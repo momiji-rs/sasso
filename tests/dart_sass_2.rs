@@ -244,3 +244,95 @@ fn cli_flag_applies_to_loaded_files() {
         "q {\n  r: 1 / / / bar 2 / 3;\n}\n\na {\n  b: 6 / 2;\n  c: 1 / 2;\n}\n"
     );
 }
+
+/// A `/` divides only in a call that turns out to be a calculation, so its
+/// arguments stay lists for whatever shadows one. Reviewed on #353.
+#[test]
+fn slashes_divide_only_in_real_calculations() {
+    #[rustfmt::skip]
+    let cases = [
+        (
+            r##"a {b: min(1px/1, 2.5 + 0.9px); c: max(1px/1 + 2, 1); d: round(7px/2 + 1); e: abs(1px/1 + 2); f: round(up, 1px/1 + 2, 1px)}"##,
+            r##"a {
+  b: 1px;
+  c: 3px;
+  d: 5px;
+  e: 3px;
+  f: 3px;
+}"##,
+        ),
+        (
+            r##"$n: 0; @function tick() {$n: $n + 1 !global; @return $n} a {b: min(tick()/2, 99); c: round(tick()/2); d: sqrt(tick()/2); e: abs(tick()/2); f: $n}"##,
+            r##"a {
+  b: 0.5;
+  c: 1;
+  d: 1.2247448714;
+  e: 2;
+  f: 4;
+}"##,
+        ),
+        (
+            r##"@function calc($x) {@return $x} a {b: calc(1/2 + 3); c: calc((1/2)); d: length(calc(1/2))}"##,
+            r##"a {
+  b: 1 / 5;
+  c: 1 / 2;
+  d: 2;
+}"##,
+        ),
+        (
+            r##"@function min($x) {@return length($x)} a {b: min(1/2); c: calc(min(1/2)); d: calc(1 + min(1/2))}"##,
+            r##"a {
+  b: 2;
+  c: 2;
+  d: 3;
+}"##,
+        ),
+        (
+            r##"@use "sass:list"; @function foo-x($x) {@return length($x)} a {b: calc(list.length(1/2)); c: calc(foo-x(1/2)); d: calc(foo(1/2) + 1px); e: calc(foo(1+2)); f: calc(list.length(1+2))}"##,
+            r##"a {
+  b: 2;
+  c: 2;
+  d: calc(foo(1 / 2) + 1px);
+  e: calc(foo(3));
+  f: 1;
+}"##,
+        ),
+        (
+            r##"a {b: calc(var(--a) 1 / 2); c: calc(1 / (2 + 3) * 4 - 5 / 6); d: calc(var(--a) / 2 / var(--b) - 1px / 2)}"##,
+            r##"a {
+  b: calc(var(--a) 1 / 2);
+  c: -0.0333333333;
+  d: calc(var(--a) / 2 / var(--b) - 0.5px);
+}"##,
+        ),
+        (
+            r##"@media (1 / 2 and 3) {a {b: c}} @media (1 / 2 or 3 / 4 < width) {a {b: c}} @media (width > 1 / 2 and 3) {a {b: c}}"##,
+            r##"@media (1 / 3) {
+  a {
+    b: c;
+  }
+}
+@media (1 / 2 / 4 < width) {
+  a {
+    b: c;
+  }
+}
+@media (width > 1 / 3) {
+  a {
+    b: c;
+  }
+}"##,
+        ),
+    ];
+    for (source, css) in cases {
+        assert_eq!(compile_2(source, OutputStyle::Expanded).unwrap(), css, "{source}");
+    }
+    // `math.clamp()`, not the calculation.
+    let error = compile_2(
+        "@use \"sass:math\" as *; a {b: clamp(1, 6/2, 9)}",
+        OutputStyle::Expanded,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("$number: (6 / 2) is not a number."), "{error}");
+}

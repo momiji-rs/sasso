@@ -1,5 +1,41 @@
 use super::*;
 
+/// What evaluating a call's arguments as a calculation came to.
+pub(super) enum CalcCall {
+    /// The call stays in the output as a calculation.
+    Preserved(Value),
+    /// Every argument is a number, for the builtin to compute with. They are
+    /// handed over rather than evaluated again: an argument can have side
+    /// effects (`min(next-id(), 99)`).
+    Args(Vec<Value>),
+    /// Leave the call to the ordinary path, which reports its error.
+    Fallback,
+}
+
+/// An evaluated argument as the value the builtin takes.
+pub(super) fn calc_node_arg(node: &CalcNode) -> Value {
+    match node {
+        CalcNode::Number(n) => Value::Number(n.clone()),
+        // A keyword, such as the strategy in `round(up, 7px, 1px)`.
+        CalcNode::Str(s) => Value::Str(SassStr {
+            text: s.as_str().into(),
+            quoted: false,
+        }),
+        other => Value::calc(other.clone()),
+    }
+}
+
+/// The arguments as values, if every one folded to a number.
+pub(super) fn calc_number_args(nodes: &[CalcNode]) -> Option<Vec<Value>> {
+    nodes
+        .iter()
+        .map(|n| match n {
+            CalcNode::Number(n) => Some(Value::Number(n.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 impl<'a> Evaluator<'a> {
     /// Serialize a CSS math function (`min`/`max`/`clamp`/…) verbatim inside a
     /// `@supports` declaration: each argument is resolved through the
@@ -16,7 +52,7 @@ impl<'a> Evaluator<'a> {
         }
         let mut parts = Vec::with_capacity(args.len());
         for a in args {
-            let inner = self.eval_calc(&a.value)?.to_calc_css(self.compressed());
+            let inner = self.eval_calc_as(&a.value, false)?.to_calc_css(self.compressed());
             // A named argument (`min($a: 1)`) is not valid in a calculation, but
             // we preserve any name verbatim to mirror the surface syntax.
             match &a.name {
@@ -35,40 +71,39 @@ impl<'a> Evaluator<'a> {
     /// evaluated through the calc machinery, which rejects disallowed operators
     /// (`%`, comparisons) the way dart-sass does.
     ///
-    /// - When *every* argument folds to a single number, returns `Ok(None)`:
-    ///   the caller falls through to the ordinary builtin, which computes the
-    ///   result and applies its unit checks (so `sqrt(2)`, `sin(1deg)`,
-    ///   `sin(1px)`-the-error all behave exactly as before).
+    /// - When *every* argument folds to a single number, returns
+    ///   [`CalcCall::Args`]: the caller hands them to the ordinary builtin,
+    ///   which computes the result and applies its unit checks (so `sqrt(2)`,
+    ///   `sin(1deg)`, `sin(1px)`-the-error all behave exactly as before).
     /// - When an argument still carries an opaque operand — a `var()`,
     ///   interpolation, or unknown identifier — the whole call is preserved as a
     ///   calculation string (`sin(2px + var(--c))`).
     /// - When an argument reduces to a numeric operation we cannot collapse to a
-    ///   single number (compound/inverse units), returns `Ok(None)` so the
+    ///   single number (compound/inverse units), returns [`CalcCall::Fallback`] so the
     ///   builtin re-evaluates and reports its own error, rather than silently
     ///   preserving a value dart-sass would reject.
     pub(super) fn try_eval_calc_math_call(
         &mut self,
         name: &str,
         args: &[CallArg],
-        _pos: Pos,
-    ) -> Result<Option<Value>, Error> {
+    ) -> Result<CalcCall, Error> {
         let mut nodes = Vec::with_capacity(args.len());
         for a in args {
-            nodes.push(self.eval_calc(&a.value)?);
+            nodes.push(self.eval_calc_as(&a.value, false)?);
         }
         // Every argument is a plain number: let the builtin compute.
-        if nodes.iter().all(|n| matches!(n, CalcNode::Number(_))) {
-            return Ok(None);
+        if let Some(values) = calc_number_args(&nodes) {
+            return Ok(CalcCall::Args(values));
         }
         // No opaque operand anywhere: the calculation is purely numeric but did
         // not collapse (compound/inverse units). Defer to the builtin so it can
         // raise the dart-sass error instead of us preserving an invalid value.
         if !nodes.iter().any(calc_node_has_opaque) {
-            return Ok(None);
+            return Ok(CalcCall::Fallback);
         }
         let lname = name.to_ascii_lowercase();
         let parts: Vec<String> = nodes.iter().map(|n| n.to_calc_css(self.compressed())).collect();
-        Ok(Some(Value::Str(SassStr {
+        Ok(CalcCall::Preserved(Value::Str(SassStr {
             text: format!("{lname}({})", parts.join(self.calc_arg_sep())).into(),
             quoted: false,
         })))
@@ -95,7 +130,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn try_eval_clamp(&mut self, args: &[CallArg], pos: Pos) -> Result<Value, Error> {
         let mut nodes = Vec::with_capacity(args.len());
         for a in args {
-            let node = self.eval_calc(&a.value)?;
+            let node = self.eval_calc_as(&a.value, false)?;
             if let Some(complex) = calc_complex_unit_operand(&node) {
                 return Err(Error::at(
                     format!(
@@ -109,15 +144,7 @@ impl<'a> Evaluator<'a> {
         }
         // Every argument is a plain number: let the builtin clamp them (and run
         // its incompatible-unit and complex-unit checks).
-        if nodes.iter().all(|n| matches!(n, CalcNode::Number(_))) {
-            let values: Vec<Value> = nodes
-                .into_iter()
-                .map(|n| match n {
-                    CalcNode::Number(ref num) => Value::Number(num.clone()),
-                    // Unreachable: guarded by the `all` check above.
-                    other => Value::calc(other),
-                })
-                .collect();
+        if let Some(values) = calc_number_args(&nodes) {
             return crate::builtins::call("clamp", &values, &[], pos);
         }
         let parts: Vec<String> = nodes.iter().map(|n| n.to_calc_css(self.compressed())).collect();
@@ -144,12 +171,21 @@ impl<'a> Evaluator<'a> {
         }
         let mut parts = Vec::with_capacity(args.len());
         for a in args {
-            parts.push(self.eval_calc(&a.value)?.to_calc_css(self.compressed()));
+            parts.push(self.eval_calc_as(&a.value, false)?.to_calc_css(self.compressed()));
         }
         Ok(Value::Str(SassStr {
             text: format!("calc-size({})", parts.join(self.calc_arg_sep())).into(),
             quoted: false,
         }))
+    }
+
+    /// Evaluate `expr` as an operand of a calculation of its own. `legacy` is
+    /// for the functions named at `Evaluator::calc_legacy`.
+    pub(super) fn eval_calc_as(&mut self, expr: &Expr, legacy: bool) -> Result<CalcNode, Error> {
+        let saved = std::mem::replace(&mut self.calc_legacy, legacy);
+        let node = self.eval_calc(expr);
+        self.calc_legacy = saved;
+        node
     }
 
     /// Combine two operands, folding unless inside a `@supports` declaration.
@@ -161,6 +197,19 @@ impl<'a> Evaluator<'a> {
                 right: std::rc::Rc::new(r),
             });
         }
+        if self.calc_legacy {
+            if let (CalcNode::Number(a), CalcNode::Number(b)) = (&l, &r) {
+                let sign = match op {
+                    CalcOp::Add => 1.0,
+                    CalcOp::Sub => -1.0,
+                    CalcOp::Mul | CalcOp::Div => 0.0,
+                };
+                if sign != 0.0 && a.is_unitless() != b.is_unitless() {
+                    let units = if a.is_unitless() { b } else { a };
+                    return Ok(CalcNode::Number(units.copy_units(a.value + sign * b.value)));
+                }
+            }
+        }
         fold_calc(op, l, r, pos)
     }
 
@@ -171,12 +220,12 @@ impl<'a> Evaluator<'a> {
     /// and combined with the usual precedence (dart's
     /// `_adjustSlashPrecedence`).
     fn eval_slash_list_calc(&mut self, items: &[Expr]) -> Result<CalcNode, Error> {
-        fn flatten<'e>(expr: &'e Expr, lead: CalcOp, out: &mut Vec<(CalcOp, &'e Expr)>) {
+        fn flatten<'e>(expr: &'e Expr, lead: (CalcOp, Pos), out: &mut Vec<((CalcOp, Pos), &'e Expr)>) {
             let (op, lhs, rhs) = match expr {
-                Expr::Binary { op, lhs, rhs, .. } => match op {
-                    BinOp::Add => (CalcOp::Add, lhs, rhs),
-                    BinOp::Sub => (CalcOp::Sub, lhs, rhs),
-                    BinOp::Mul => (CalcOp::Mul, lhs, rhs),
+                Expr::Binary { op, lhs, rhs, pos } => match op {
+                    BinOp::Add => ((CalcOp::Add, *pos), lhs, rhs),
+                    BinOp::Sub => ((CalcOp::Sub, *pos), lhs, rhs),
+                    BinOp::Mul => ((CalcOp::Mul, *pos), lhs, rhs),
                     _ => return out.push((lead, expr)),
                 },
                 _ => return out.push((lead, expr)),
@@ -192,29 +241,29 @@ impl<'a> Evaluator<'a> {
                     "This expression can't be used in a calculation.",
                 ));
             }
-            flatten(item, CalcOp::Div, &mut terms);
+            flatten(item, (CalcOp::Div, Pos::NONE), &mut terms);
         }
-        // A list node carries no position; the enclosing call supplies it.
-        let pos = Pos::NONE;
-        let mut sum: Option<(CalcNode, CalcOp)> = None;
+        let mut sum: Option<(CalcNode, (CalcOp, Pos))> = None;
         let mut product: Option<CalcNode> = None;
-        for (op, operand) in terms {
+        // A list node carries no position for its slashes, but a division never
+        // fails.
+        for ((op, pos), operand) in terms {
             let node = self.eval_calc(operand)?;
             product = Some(match (product.take(), op) {
                 (None, _) => node,
                 (Some(l), CalcOp::Mul | CalcOp::Div) => self.calc_operation(op, l, node, pos)?,
                 (Some(r), CalcOp::Add | CalcOp::Sub) => {
                     let total = match sum.take() {
-                        Some((l, prev)) => self.calc_operation(prev, l, r, pos)?,
+                        Some((l, (prev, at))) => self.calc_operation(prev, l, r, at)?,
                         None => r,
                     };
-                    sum = Some((total, op));
+                    sum = Some((total, (op, pos)));
                     node
                 }
             });
         }
         match (sum, product) {
-            (Some((l, op)), Some(r)) => self.calc_operation(op, l, r, pos),
+            (Some((l, (op, pos))), Some(r)) => self.calc_operation(op, l, r, pos),
             (None, Some(node)) => Ok(node),
             // Unreachable: a slash list has at least two elements.
             (_, None) => Err(Error::unpositioned("Expected expression.")),
@@ -229,6 +278,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn eval_slash_list_calc_args(
         &mut self,
         args: &[CallArg],
+        legacy: bool,
     ) -> Result<Option<Vec<Value>>, Error> {
         if args.iter().any(|a| a.splat || a.name.is_some())
             || !args.iter().any(|a| expr_has_slash_list(&a.value))
@@ -237,17 +287,7 @@ impl<'a> Evaluator<'a> {
             return Ok(None);
         }
         args.iter()
-            .map(|a| {
-                Ok(match self.eval_calc(&a.value)? {
-                    CalcNode::Number(ref n) => Value::Number(n.clone()),
-                    // A keyword, such as the strategy in `round(up, 7px/2, 1px)`.
-                    CalcNode::Str(ref s) => Value::Str(SassStr {
-                        text: s.as_str().into(),
-                        quoted: false,
-                    }),
-                    other => Value::calc(other),
-                })
-            })
+            .map(|a| self.eval_calc_as(&a.value, legacy).map(|n| calc_node_arg(&n)))
             .collect::<Result<Vec<_>, Error>>()
             .map(Some)
     }
@@ -319,10 +359,10 @@ impl<'a> Evaluator<'a> {
             // sub-calculation flattens without extra parens.
             Expr::Calc { inner, .. } => {
                 if self.in_supports_declaration {
-                    let s = self.eval_calc(inner)?.to_calc_css(self.compressed());
+                    let s = self.eval_calc_as(inner, false)?.to_calc_css(self.compressed());
                     return Ok(CalcNode::Str(format!("calc({s})")));
                 }
-                let node = self.eval_calc(inner)?;
+                let node = self.eval_calc_as(inner, false)?;
                 match node {
                     CalcNode::Str(ref s) if nested_calc_needs_parens(s) => {
                         Ok(CalcNode::Str(format!("({s})")))

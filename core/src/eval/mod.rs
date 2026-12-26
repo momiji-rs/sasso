@@ -1291,6 +1291,11 @@ pub(crate) struct Evaluator<'a> {
     /// `calc(1 + 2)` literal in `@supports (a: calc(1 + 2))`), matching
     /// dart-sass `_inSupportsDeclaration`.
     in_supports_declaration: bool,
+    /// Whether the calculation being evaluated is a global Sass function too
+    /// (`min`, `max`, `round`, `abs`), whose `+` and `-` take a unitless
+    /// operand beside one with a unit (dart-sass `inLegacySassFunction`). Set
+    /// by `Evaluator::eval_calc_as`, which every calculation goes through.
+    calc_legacy: bool,
     /// True while evaluating a plain-CSS (`.css`) module's statements: no
     /// function — user-defined or built-in — is invoked there (dart-sass
     /// `plainCss`); calls re-serialize verbatim. CSS calculations still
@@ -2078,6 +2083,7 @@ impl<'a> Evaluator<'a> {
             extends: Vec::new(),
             decl_prefix: None,
             in_supports_declaration: false,
+            calc_legacy: false,
             in_plain_css: false,
             config_is_implicit: false,
             forwarded_globals: HashMap::default(),

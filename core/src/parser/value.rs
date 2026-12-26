@@ -200,21 +200,17 @@ impl Parser {
         }
     }
 
-    /// Whether `/` separates list elements here: Dart Sass 2.x, outside a
-    /// calculation (whose `/` divides in both major versions).
-    fn slash_separates(&self) -> bool {
-        self.slash_lists && self.calc_depth == 0
-    }
-
     /// Whether the cursor is on a `/` that ends the current list element.
     pub(super) fn at_list_slash(&self) -> bool {
-        self.sc.peek() == Some('/') && self.slash_separates()
+        self.slash_lists && self.sc.peek() == Some('/')
     }
 
     /// The level between commas and spaces. Dart Sass 2.x reads `a b / c` as
     /// the slash-separated list `(a b) / c`; in 1.x `/` is an operator that
     /// [`Self::finish_multiplicative`] consumes, and this is just the space
-    /// list.
+    /// list. That holds inside `calc()` too: whether a call is a calculation,
+    /// whose `/` divides, is known only once its name is resolved, so
+    /// `Evaluator::eval_calc` turns the list back into arithmetic.
     pub(super) fn slash_list(&mut self) -> Result<Expr, Error> {
         self.slash_list_of(Self::space_list)
     }
@@ -226,7 +222,7 @@ impl Parser {
         element: fn(&mut Self) -> Result<Expr, Error>,
     ) -> Result<Expr, Error> {
         let first = element(self)?;
-        if !self.slash_separates() || !self.eat_list_slash() {
+        if !self.slash_lists || !self.eat_list_slash() {
             return Ok(first);
         }
         let start = self.expr_scratch.len();
@@ -626,7 +622,7 @@ impl Parser {
             // Dart Sass 2.x has no such operator: `slash_list` takes the `/`.
             if op.is_none()
                 && self.sc.peek() == Some('/')
-                && !self.slash_separates()
+                && !self.slash_lists
                 && (self.sc.peek_at(1) != Some('/') || self.plain_css)
                 && self.sc.peek_at(1) != Some('*')
             {
@@ -1837,10 +1833,7 @@ impl Parser {
         {
             let lower = name.to_ascii_lowercase();
             if lower == "var" || lower == "env" {
-                let saved = self.leave_calc();
-                let args = self.parse_args_after_paren_opt_empty_second(lower == "var");
-                self.calc_depth = saved;
-                let args = args?;
+                let args = self.parse_args_after_paren_opt_empty_second(lower == "var")?;
                 return Ok(Expr::Func(Box::new(FuncCall {
                     facts: std::cell::OnceCell::new(),
                     name,
@@ -1878,13 +1871,11 @@ impl Parser {
                 Err(_) => self.sc.reset(mark),
             }
         }
-        let saved = if crate::eval::is_supports_calc_function(&name) {
-            self.calc_depth
+        let args = if crate::eval::is_supports_calc_function(&name) {
+            self.parse_args_in_place(false)
         } else {
-            self.leave_calc()
+            self.parse_args_after_paren()
         };
-        let args = self.parse_args_after_paren();
-        self.calc_depth = saved;
         Ok(Expr::Func(Box::new(FuncCall {
             facts: std::cell::OnceCell::new(),
             name,
@@ -1893,17 +1884,6 @@ impl Parser {
             length: self.sc.byte_len_from(name_mark),
             module: None,
         })))
-    }
-
-    /// Under Dart Sass 2.x rules, the arguments of an ordinary function inside
-    /// a calculation are ordinary expressions, so a `/` in them makes a list
-    /// (`calc(1px + foo(1/2))`). Returns the depth to restore afterwards.
-    fn leave_calc(&mut self) -> u32 {
-        let depth = self.calc_depth;
-        if self.slash_lists {
-            self.calc_depth = 0;
-        }
-        depth
     }
 
     /// Capture the argument list of a special CSS function verbatim after the
@@ -2684,10 +2664,27 @@ impl Parser {
     /// a `,` immediately followed by `)` right after the *first* argument adds
     /// an empty unquoted-string second argument (`var(--c,)` -> `var(--c, )`)
     /// instead of being treated as a normal ignorable trailing comma.
+    ///
+    /// Under Dart Sass 2.x rules the arguments are ordinary expressions even
+    /// inside a calculation (`calc(foo(1+2))`), so its operator spacing rule is
+    /// off for them. The nested calculation functions use
+    /// [`Self::parse_args_in_place`] to keep it.
     fn parse_args_after_paren_opt_empty_second(
         &mut self,
         allow_empty_second_arg: bool,
     ) -> Result<Box<[CallArg]>, Error> {
+        let saved = self.calc_depth;
+        if self.slash_lists {
+            self.calc_depth = 0;
+        }
+        let args = self.parse_args_in_place(allow_empty_second_arg);
+        self.calc_depth = saved;
+        args
+    }
+
+    /// The body of [`Self::parse_args_after_paren_opt_empty_second`], in the
+    /// calculation context of the call itself.
+    fn parse_args_in_place(&mut self, allow_empty_second_arg: bool) -> Result<Box<[CallArg]>, Error> {
         self.skip_ws_inline();
         if self.sc.peek() == Some(')') {
             self.sc.bump();
