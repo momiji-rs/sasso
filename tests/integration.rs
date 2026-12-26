@@ -3174,6 +3174,282 @@ fn a_module_first_loaded_in_a_load_css_copy_is_emitted_by_a_later_use() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A module's CSS lands where dart-sass's walk of the module graph puts it,
+/// when the same module is reached through `@use`, `meta.load-css` and
+/// `@import` (#306). Every expected string is dart-sass 1.104.1's output,
+/// captured 2026-12-26.
+#[test]
+fn a_module_reached_several_ways_is_emitted_where_dart_puts_it() {
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cases: &[Case<'_>] = &[
+        // An `@import` copy of a module that is already in the main tree stays.
+        (
+            &[
+                ("a", "@use \"sass:meta\";\n.a {a: a}\n@include meta.load-css(\"dep\");\n@include meta.load-css(\"other\");\n"),
+                ("dep", "$x: 1 !default;\n.dep {x: $x}\n"),
+                ("fwd", "@forward \"dep\";\n"),
+                ("other", "$x: 2;\n@import \"fwd\";\n.other {o: o}\n"),
+            ],
+            "@use \"a\";\n@use \"dep\";\n@use \"other\";\n",
+            ".a {\n\
+             \x20 a: a;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 x: 1;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 x: 1;\n\
+             }\n\
+             \n\
+             .other {\n\
+             \x20 o: o;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 x: 1;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 x: 1;\n\
+             }\n\
+             \n\
+             .other {\n\
+             \x20 o: o;\n\
+             }",
+        ),
+        // A bundle whose last dependency is already emitted leaves one blank line.
+        (
+            &[
+                ("a", "@use \"sass:meta\";\n.a {a: a}\n@include meta.load-css(\"bundle\");\n"),
+                ("bundle", "@use \"left\";\n@use \"right\";\n"),
+                ("left", ".left {l: l}\n"),
+                ("right", ".right {r: r}\n"),
+            ],
+            "@use \"a\";\n@use \"right\";\n@use \"bundle\";\n.tail {t: t}\n",
+            ".a {\n\
+             \x20 a: a;\n\
+             }\n\
+             \n\
+             .left {\n\
+             \x20 l: l;\n\
+             }\n\
+             \n\
+             .right {\n\
+             \x20 r: r;\n\
+             }\n\
+             \n\
+             .right {\n\
+             \x20 r: r;\n\
+             }\n\
+             \n\
+             .left {\n\
+             \x20 l: l;\n\
+             }\n\
+             \n\
+             .tail {\n\
+             \x20 t: t;\n\
+             }",
+        ),
+        // A module that holds only a hoisted `@import` leaves no blank line.
+        (
+            &[("dep", ".dep {a: b}\n"), ("lib", "@use \"dep\";\n@import \"x.css\";\n")],
+            "@use \"lib\";\n@import \"y.css\";\n.root {c: d}\n",
+            "@import \"x.css\";\n\
+             @import \"y.css\";\n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             .root {\n\
+             \x20 c: d;\n\
+             }",
+        ),
+        // Every `meta.load-css` in an imported file that loads modules emits.
+        (
+            &[
+                ("dep", ".dep {a: b}\n"),
+                ("lib", "@use \"sass:meta\";\n@use \"dep\";\n.lib {c: d}\n@include meta.load-css(\"dep\");\n@include meta.load-css(\"dep\");\n"),
+            ],
+            "@import \"lib\";\n",
+            ".dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             .lib {\n\
+             \x20 c: d;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }",
+        ),
+        // Comments before a repeat load belong to the loading file's own CSS.
+        (
+            &[
+                ("a", "@use \"sass:meta\";\n@include meta.load-css(\"dep\");\n"),
+                ("dep", ".dep {a: b}\n"),
+                ("later", ".later {c: d}\n"),
+            ],
+            "@use \"a\";\n/* before dep */\n@use \"dep\";\n@use \"a\" as b;\n.root {e: f}\n",
+            ".dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             /* before dep */\n\
+             .root {\n\
+             \x20 e: f;\n\
+             }",
+        ),
+        // The comments of an importing and an imported file stay apart.
+        (
+            &[
+                ("dep", ".dep {a: b}\n"),
+                ("lib", "/* lib */\n@use \"dep\";\n.lib {c: d}\n"),
+            ],
+            "@use \"dep\";\n/* entry */\n@import \"lib\";\n",
+            ".dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             /* entry */\n\
+             .dep {\n\
+             \x20 a: b;\n\
+             }\n\
+             \n\
+             /* lib */\n\
+             .lib {\n\
+             \x20 c: d;\n\
+             }",
+        ),
+    ];
+    for (i, (files, entry, want)) in cases.iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("sasso_module_graph_{i}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        for (name, text) in *files {
+            std::fs::write(dir.join(format!("_{name}.scss")), text).unwrap();
+        }
+        let imp = sasso::FsImporter::new(vec![dir.clone()]);
+        let got = compile(entry, &Options::default().with_importer(&imp)).expect("compile");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, *want, "case {i}: {entry}");
+    }
+}
+
+/// Two modules per level, each loading both of the level below: held once per
+/// loader, the CSS at the bottom would be stored 2^24 times (#306). The output
+/// has each module once, as dart-sass 1.104.1's does (compared at 30 levels,
+/// 2026-12-26).
+#[test]
+fn a_layered_module_graph_does_not_grow_exponentially() {
+    const LEVELS: usize = 24;
+    let dir = std::env::temp_dir().join(format!("sasso_layered_graph_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for m in ["a", "b"] {
+        std::fs::write(dir.join(format!("_{m}0.scss")), format!(".{m}0 {{x: 0}}\n")).unwrap();
+        for i in 1..=LEVELS {
+            let p = i - 1;
+            let text = format!("@use \"a{p}\";\n@use \"b{p}\";\n.{m}{i} {{x: {i}}}\n");
+            std::fs::write(dir.join(format!("_{m}{i}.scss")), text).unwrap();
+        }
+    }
+    let load_all = {
+        let dir = dir.clone();
+        move || {
+            let imp = sasso::FsImporter::new(vec![dir]);
+            let options = Options::default().with_importer(&imp).with_stack_limit(28 << 20);
+            for load in [
+                "@use \"sass:meta\";\n@include meta.load-css(\"a24\");\n",
+                "@import \"a24\";\n",
+            ] {
+                let got = compile(load, &options).expect("compile");
+                assert_eq!(got.matches('{').count(), 2 * LEVELS + 1, "{load}");
+            }
+        }
+    };
+    // A debug build overflows the default limit at this depth.
+    let run = std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(load_all)
+        .expect("spawn");
+    run.join().expect("both loads compile");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Modules cached leaf-first are each evaluated at a shallow depth, yet a later
+/// load of the last one walks the whole chain. Past the stack limit that is
+/// `Stack Overflow`, not an abort (review on #354).
+#[test]
+fn a_chain_of_cached_modules_past_the_stack_limit_is_an_error() {
+    const LEVELS: usize = 1500;
+    let dir = std::env::temp_dir().join(format!("sasso_cached_chain_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    // Every second module loaded in turn keeps each evaluation shallow.
+    let mut entry = String::from("@use \"sass:meta\";\n");
+    std::fs::write(dir.join("_l0.scss"), "").unwrap();
+    for i in 1..=LEVELS {
+        std::fs::write(dir.join(format!("_l{i}.scss")), format!("@use \"l{}\";\n", i - 1)).unwrap();
+    }
+    for i in (0..=LEVELS).step_by(2) {
+        entry.push_str(&format!("@include meta.load-css(\"l{i}\");\n"));
+    }
+    let imp = sasso::FsImporter::new(vec![dir.clone()]);
+    let options = Options::default().with_importer(&imp).with_stack_limit(200 << 10);
+    let err = compile(&entry, &options).expect_err("the chain is too deep");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(err.to_string().contains("Stack Overflow"), "{err}");
+}
+
+/// A canonical URL is opaque, so a module's may be empty. Its dependencies are
+/// still its own, not the entry stylesheet's (review on #354).
+#[test]
+fn a_module_with_an_empty_canonical_url_is_not_the_entry() {
+    struct Imp;
+    impl sasso::Importer for Imp {
+        fn canonicalize(
+            &self,
+            url: &str,
+            _: &sasso::CanonicalizeContext<'_>,
+        ) -> Result<Option<sasso::CanonicalUrl>, sasso::ImporterError> {
+            Ok(Some(sasso::CanonicalUrl::new(if url == "empty" {
+                ""
+            } else {
+                url
+            })))
+        }
+        fn load(
+            &self,
+            url: &sasso::CanonicalUrl,
+        ) -> Result<Option<sasso::ImporterResult>, sasso::ImporterError> {
+            let text = match url.as_str() {
+                "" => "@use \"dep\";\n.empty {a: b}\n",
+                "copy" => "@use \"sass:meta\";\n@include meta.load-css(\"empty\");\n",
+                _ => ".dep {a: b}\n",
+            };
+            Ok(Some(sasso::ImporterResult {
+                contents: text.to_string(),
+                syntax: sasso::Syntax::Scss,
+                source_map_url: None,
+            }))
+        }
+    }
+    let css = compile(
+        "@use \"copy\";\n@use \"dep\";\n",
+        &Options::default().with_importer(&Imp),
+    )
+    .expect("compile");
+    assert_eq!(css.matches(".dep").count(), 2, "{css}");
+}
+
 /// A first-class module (dart-sass 1.105, #281): `meta.get-module`, what it
 /// inspects as, what it equals, and every `sass:meta` function that takes it
 /// as `$module`. Measured against dart-sass 1.105.1 on 2026-10-20.

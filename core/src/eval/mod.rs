@@ -475,6 +475,10 @@ pub(crate) enum OutNode {
         key: String,
         nodes: Vec<OutNode>,
     },
+    /// Where a module's CSS loads another module, by canonical key. Only ever
+    /// in [`Module::css`], before the module's own rules: emitting the module
+    /// puts the dependency's CSS here, or nothing if it is already emitted.
+    ModuleDep(String),
     /// A bare declaration emitted directly inside an at-rule body (e.g.
     /// `@font-face { font-family: x; }`).
     AtDecl {
@@ -1197,13 +1201,6 @@ pub(crate) struct Evaluator<'a> {
     /// load cycle (dart-sass "This file is already being loaded."); a path that
     /// has finished loading may be imported again (`@import` re-evaluates).
     loading: Vec<String>,
-    /// One frame per module being evaluated outside the main tree, innermost
-    /// last: a `meta.load-css` target, and each module first loaded while
-    /// one is evaluated. A module first loaded under a frame is not in the
-    /// main tree yet, so a later plain `@use` of it must still emit it (see
-    /// `Module::emitted_main`). A frame holds the modules its CSS embeds so
-    /// far, transitively (see `Module::embedded`).
-    outside_main: Vec<crate::fxhash::FxHashSet<String>>,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
     /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
     import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
@@ -1264,6 +1261,10 @@ pub(crate) struct Evaluator<'a> {
     /// The canonical key of the module currently being evaluated (empty for
     /// the root stylesheet) — stamped onto each registered `@extend`.
     current_module: String,
+    /// Whether a module is being evaluated, not the entry stylesheet. An
+    /// importer may give a module an empty canonical key, so
+    /// `current_module` cannot tell.
+    in_module: bool,
     /// Module dependency edges: user key -> the canonical keys it loads
     /// (via `@use`/`@forward`/`meta.load-css`). An extension whose origin can
     /// reach a module along these edges may rewrite that module's CSS.
@@ -1551,14 +1552,14 @@ struct Module {
     /// ordinary `@use`/`@forward` load). A module first loaded inside an
     /// `@import`/load-css clone has not — the next plain load emits it.
     emitted_main: std::cell::Cell<bool>,
-    /// For a module first evaluated outside the main tree, every module its
-    /// CSS embeds, transitively: a repeat load there embeds none of them
-    /// twice. Empty for any other module.
-    embedded: crate::fxhash::FxHashSet<String>,
-    /// The module's emitted CSS, captured at first evaluation so an
-    /// `@import`-reached module can re-emit it at each import site (dart
-    /// clones the module's CSS tree per import).
+    /// The module's own CSS. Each module it loads is an
+    /// [`OutNode::ModuleDep`] there and holds its own, so a module's CSS is
+    /// stored once and emitted by walking the graph: into the main tree on the
+    /// entry stylesheet's load, and per `@import`/`meta.load-css` copy.
     css: Vec<OutNode>,
+    /// Whether this module or any it loads has CSS (dart's
+    /// `transitivelyContainsCss`).
+    contains_css: bool,
     /// Whether every key of `vars` is already canonical (no `_`), as of when
     /// it held this many keys. See [`Module::vars_canonical`].
     vars_canon: std::cell::Cell<(usize, bool)>,
@@ -2021,7 +2022,6 @@ impl<'a> Evaluator<'a> {
             empty_rc: Rc::from(""),
             options,
             loading: Vec::new(),
-            outside_main: Vec::new(),
             import_cache: HashMap::default(),
             current_url_stamp: 0,
             functions: vec![None],
@@ -2038,6 +2038,7 @@ impl<'a> Evaluator<'a> {
             config_is_implicit: false,
             forwarded_globals: HashMap::default(),
             current_module: String::new(),
+            in_module: false,
             module_deps: RefCell::new(HashMap::default()),
             module_dep_order: RefCell::new(HashMap::default()),
             load_css_copies: RefCell::new(Vec::new()),
@@ -4536,11 +4537,24 @@ impl<'a> Evaluator<'a> {
                             // Render any error before the context restores
                             // below strip its attribution (the `@import`
                             // frame from above is still on the stack).
-                            let result = self
-                                .exec(&sheet.stmts, parents, sink)
+                            // A file that loads modules is evaluated as a
+                            // stylesheet of its own: where its comments go
+                            // around those modules' CSS must not involve the
+                            // importing file's comments.
+                            let mut own_css = Vec::new();
+                            let separate = loads_modules && matches!(sink, Sink::Top(_));
+                            let result = if separate {
+                                self.exec(&sheet.stmts, parents, &mut Sink::Top(&mut own_css))
+                            } else {
+                                self.exec(&sheet.stmts, parents, sink)
+                            };
+                            let result = result
                                 .and_then(|_| self.settle_global_slots(&sheet.stmts))
                                 .map(|_| self.forwarded.finish_variable_views())
                                 .map_err(|e| self.finalize_error(e));
+                            if separate {
+                                splice_nodes(sink, own_css);
+                            }
                             self.leave_call(saved_member);
                             self.current_url = saved_import_url;
                             self.current_source = saved_import_source;
@@ -5508,7 +5522,19 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
     fn visit(nodes: Vec<OutNode>, imports: &mut Vec<OutNode>, css_seen: &mut bool) -> Vec<OutNode> {
         let mut rest: Vec<OutNode> = Vec::new();
         let mut iter = nodes.into_iter().peekable();
-        // Phase 1: pre-module comment runs and embedded upstream modules.
+        // A module whose whole CSS was pulled leaves the separators around it
+        // behind: the next group's is re-derived like the eval-time one.
+        let mut seam = false;
+        fn add(rest: &mut Vec<OutNode>, mut group: Vec<OutNode>, seam: &mut bool) {
+            if *seam {
+                trim_leading_blanks(&mut group);
+                *seam = group.is_empty();
+                push_group(rest, group);
+            } else {
+                rest.extend(group);
+            }
+        }
+        // Phase 1: pre-module comment runs and upstream modules.
         let mut pending: Vec<OutNode> = Vec::new();
         loop {
             match iter.peek() {
@@ -5524,15 +5550,21 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
                     if !*css_seen {
                         imports.extend(pending.drain(..).filter(|n| !matches!(n, OutNode::Blank)));
                     } else {
-                        rest.append(&mut pending);
+                        add(&mut rest, std::mem::take(&mut pending), &mut seam);
                     }
                     let inner_rest = visit(inner, imports, css_seen);
                     if !inner_rest.is_empty() {
                         *css_seen = true;
-                        rest.push(OutNode::ModuleScope {
+                        let scope = OutNode::ModuleScope {
                             key,
                             nodes: inner_rest,
-                        });
+                        };
+                        add(&mut rest, vec![scope], &mut seam);
+                    } else {
+                        while matches!(rest.last(), Some(OutNode::Blank)) {
+                            rest.pop();
+                        }
+                        seam = true;
                     }
                 }
                 _ => break,
@@ -5571,7 +5603,7 @@ fn hoist_css_imports(out: &mut Vec<OutNode>) {
         if own.iter().any(|n| !matches!(n, OutNode::Blank)) {
             *css_seen = true;
         }
-        rest.extend(own);
+        add(&mut rest, own, &mut seam);
         rest
     }
     let original = normalize_out_of_order(std::mem::take(out));
@@ -5707,6 +5739,8 @@ fn separate_group(out: &mut Vec<OutNode>, group: &[OutNode]) {
         Some(
             OutNode::Raw(..) | OutNode::MediaHoist | OutNode::AtRootHoist { .. } | OutNode::AtRootPackTight,
         ) => true,
+        // The separators around a dependency are decided where it is emitted.
+        Some(OutNode::ModuleDep(_)) => true,
         _ => false,
     };
     // A consumed group-end sentinel forces the separator even when popping it
@@ -6360,6 +6394,7 @@ fn at_body_to_items(nodes: Vec<OutNode>) -> Vec<OutItem> {
             // no rule-block item.
             OutNode::Raw(..)
             | OutNode::Blank
+            | OutNode::ModuleDep(_)
             | OutNode::GroupEnd
             | OutNode::MediaHoist
             | OutNode::AtRootHoist { .. }
@@ -10691,18 +10726,15 @@ mod tests {
         assert_eq!(css.trim_end(), expected);
     }
 
-    /// A module first loaded while a `meta.load-css` copy is evaluated keeps
-    /// the dependencies it loaded embedded in its CSS, for a later `@use` to
-    /// claim them. A repeat edge there must not embed one twice: down a chain
-    /// whose every level uses its predecessor twice, each repeat would clone
-    /// the whole tree below it, doubling the CSS held per level while the
-    /// output stayed the same. Each level also uses the one below its
-    /// predecessor, which that predecessor already embeds: the record of what
-    /// a module embeds is transitive. Counted where it is held, in the cache.
+    /// A module's cached CSS names the modules it loads and holds none of
+    /// theirs, also when it was first loaded in a `meta.load-css` copy. Any
+    /// form that stores a dependency's CSS in its loader doubles the memory
+    /// held per level of a graph whose branches share what is below them,
+    /// while the output stays the same (#306).
     #[test]
-    fn a_repeat_edge_outside_the_main_tree_embeds_its_tree_once() {
+    fn a_cached_module_holds_none_of_its_dependencies_css() {
         const LEVELS: usize = 12;
-        let dir = std::env::temp_dir().join(format!("sasso_repeat_edge_copy_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sasso_module_css_once_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(dir.join("_l0.scss"), ".l0 {a: 0}\n").unwrap();
         for k in 1..=LEVELS {
@@ -10740,23 +10772,20 @@ mod tests {
         ev.eval_sheet(&sheet, &mut out).expect("compile");
         let _ = std::fs::remove_dir_all(&dir);
 
-        fn scopes(nodes: &[OutNode]) -> usize {
-            nodes
-                .iter()
-                .map(|n| match n {
-                    OutNode::ModuleScope { nodes, .. } => 1 + scopes(nodes),
-                    _ => 0,
-                })
-                .sum()
-        }
         let cache = ev.module_cache.borrow();
-        let top = cache
-            .iter()
-            .find(|(k, _)| k.ends_with(&format!("_l{LEVELS}.scss")))
-            .map(|(_, m)| m)
-            .expect("the chain's top module is cached");
-        // Each level embeds its predecessor once; once per edge held more
-        // than 2^LEVELS scopes.
-        assert_eq!(scopes(&top.css), LEVELS);
+        assert_eq!(cache.len(), LEVELS + 1);
+        for (key, module) in cache.iter() {
+            let rules = module
+                .css
+                .iter()
+                .filter(|n| matches!(n, OutNode::Rule { .. }))
+                .count();
+            let scopes = module
+                .css
+                .iter()
+                .filter(|n| matches!(n, OutNode::ModuleScope { .. }))
+                .count();
+            assert_eq!((rules, scopes), (1, 0), "{key}");
+        }
     }
 }
