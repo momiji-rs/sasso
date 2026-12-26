@@ -5615,6 +5615,65 @@ fn a_failed_calculation_argument_is_not_evaluated_again() {
     assert_eq!(css.unwrap(), "a {\n  b: -2;\n  c: -2;\n}");
 }
 
+/// A calculation keeps a sum it cannot fold, and yields to whatever shadows it
+/// wherever it is nested. Measured with dart-sass 1.109.0 on 2026-12-26.
+#[test]
+fn calculations_keep_unfolded_sums_and_yield_to_shadowing_functions() {
+    #[rustfmt::skip]
+    let cases = [
+        (
+            r##"$n: 0; @function t() {$n: $n + 1 !global; @if $n == 1 {@return 1px} @return 1vw} a {b: pow((t() + 1vw)/1vw, 2); c: $n; d: sqrt(1px + 1vw); e: hypot(1px + 1vw, 2px)}"##,
+            r##"a {
+  b: pow((1px + 1vw) / 1vw, 2);
+  c: 1;
+  d: sqrt(1px + 1vw);
+  e: hypot(1px + 1vw, 2px);
+}"##,
+        ),
+        (
+            r##"@function calc($x) {@return 10} a {b: min(calc(1 + 2), 99); c: round(calc(1 + 2)); d: pow(calc(1 + 2), 2); e: clamp(1, calc(1 + 2), 99); f: max(calc(1 + 2) + 1, 1)}"##,
+            r##"a {
+  b: 10;
+  c: 10;
+  d: 100;
+  e: 10;
+  f: 11;
+}"##,
+        ),
+        (
+            r##"@function calc($x) {@return 10} @supports (a: min(calc(1 + 2), 3)) {a {b: c}}"##,
+            r##"@supports (a: min(10, 3)) {
+  a {
+    b: c;
+  }
+}"##,
+        ),
+        (
+            r##"@use "sass:math" as *; @supports (width: clamp(1, 2, 9)) {a {b: c}}"##,
+            r##"@supports (width: 2) {
+  a {
+    b: c;
+  }
+}"##,
+        ),
+    ];
+    for (source, css) in cases {
+        assert_eq!(compile(source, &Options::default()).unwrap(), css, "{source}");
+    }
+    for (source, message) in [
+        (
+            "@use \"sass:math\" as *; @supports (width: clamp(1, 1 + var(--x), 9)) {a {b: c}}",
+            "$number: 1var(--x) is not a number.",
+        ),
+        ("a {b: round(-$missing, 1)}", "Undefined variable."),
+    ] {
+        let error = compile(source, &Options::default())
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(message), "{source}: {error}");
+    }
+}
+
 /// A host function takes precedence over a calculation of its name, as
 /// `Options::with_function` documents. sasso's own rule: dart-sass's
 /// `functions` never replace one.
@@ -5626,4 +5685,8 @@ fn a_host_function_replaces_a_calculation() {
         let error = compile(&format!("a {{b: {call}}}"), &options).expect_err(call);
         assert!(error.to_string().contains("the host ran"), "{call}: {error}");
     }
+    // Plain CSS calls no function, a host's included.
+    let options = options.with_syntax(sasso::Syntax::Css);
+    let css = compile("a {b: pow(var(--x), 2); c: pow(3, 2)}", &options).unwrap();
+    assert_eq!(css, "a {\n  b: pow(var(--x), 2);\n  c: 9;\n}");
 }

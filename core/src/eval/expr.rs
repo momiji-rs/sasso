@@ -537,23 +537,13 @@ impl<'a> Evaluator<'a> {
                 // 6+ times along this arm). A `--`-prefixed call is always plain
                 // CSS (dart reserves it for custom functions), so it never binds
                 // to a user function even though `@function __a` would normalize
-                // to the same `--a` key. Every later "no user override" guard
-                // reuses `has_user_fn`.
+                // to the same `--a` key. It is called right below, so everything
+                // after that call has no user override.
                 let user_fn = if facts.dashed {
                     None
                 } else {
                     self.lookup_function(name)
                 };
-                let has_user_fn = user_fn.is_some();
-                // Inside a `@supports` declaration, a CSS math function
-                // (`min`/`max`/`clamp`/…) is kept unsimplified: its arguments
-                // are resolved through the (non-folding) calc machinery and the
-                // call is serialized verbatim, matching dart-sass
-                // `simplify: false`. A user-defined function of the same name
-                // still wins, so this only applies to builtins.
-                if self.in_supports_declaration && is_supports_calc_function(name) && !has_user_fn {
-                    return self.eval_supports_calc_func(name, args, *pos);
-                }
                 // if() is lazy: only the selected branch is evaluated. (Its
                 // `[if-function]` deprecation is raised when the FILE is
                 // parsed, not here — see `warn_import_rules`.)
@@ -603,7 +593,8 @@ impl<'a> Evaluator<'a> {
                 // Which callable the name means is settled here, before any
                 // argument is read as a calculation's: a module member or a host
                 // function takes ordinary SassScript (`@use "sass:math" as *`
-                // makes `clamp(1, 1 + var(--x), 9)` an error).
+                // makes `clamp(1, 1 + var(--x), 9)` an error). Plain CSS calls no
+                // function, so there it is always the calculation.
                 let is_calculation = via_star.is_none()
                     && (facts.min_max
                         || facts.round
@@ -612,10 +603,19 @@ impl<'a> Evaluator<'a> {
                         || facts.pure_calc_math
                         || facts.calc_size
                         || facts.calc_function)
-                    && !(!self.options.functions.is_empty() && {
+                    && (self.in_plain_css || self.options.functions.is_empty() || {
                         let norm = crate::host_fn::normalize_name(canonical);
-                        self.options.functions.iter().any(|f| f.name == norm)
+                        !self.options.functions.iter().any(|f| f.name == norm)
                     });
+                // Inside a `@supports` declaration, a CSS math function
+                // (`min`/`max`/`clamp`/…) is kept unsimplified: its arguments
+                // are resolved through the (non-folding) calc machinery and the
+                // call is serialized verbatim, matching dart-sass
+                // `simplify: false`. Only for the calculation itself, not for
+                // whatever shadows it.
+                if is_calculation && self.in_supports_declaration {
+                    return self.eval_supports_calc_func(name, args, *pos);
+                }
                 let mut calc_args: Option<Vec<Value>> = None;
                 // The pure CSS-calculation functions are parsed as
                 // calculations, which cannot take a `...` rest argument.
@@ -639,7 +639,6 @@ impl<'a> Evaluator<'a> {
                     match self.try_eval_calc_math_call(name, args)? {
                         CalcCall::Preserved(v) => return Ok(v),
                         CalcCall::Args(values) => calc_args = Some(values),
-                        CalcCall::Fallback => {}
                     }
                 }
                 // `calc-size()` is a two-argument calculation: a sizing keyword
@@ -700,6 +699,8 @@ impl<'a> Evaluator<'a> {
                     // arity error (dart-sass).
                     if args.iter().any(|a| expr_is_calc_unsafe(&a.value)) {
                         if args.len() > 1 {
+                            // An error inside an argument comes first.
+                            self.eval_call_args(args)?;
                             return Err(Error::at(
                                 format!("Only 1 argument allowed, but {} were passed.", args.len()),
                                 *pos,
@@ -919,8 +920,8 @@ impl<'a> Evaluator<'a> {
                 // override built-in globals but lose to user `@function`s and
                 // module members (checked above). Resolved by calling back into
                 // the embedder with the bound args serialized to the host-value
-                // wire format.
-                if !self.options.functions.is_empty() {
+                // wire format. Plain CSS calls no function.
+                if !self.in_plain_css && !self.options.functions.is_empty() {
                     let norm = crate::host_fn::normalize_name(name);
                     if let Some(idx) = self.options.functions.iter().position(|f| f.name == norm) {
                         // Extract the owned signature + callback so the immutable

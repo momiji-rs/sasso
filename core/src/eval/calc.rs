@@ -8,8 +8,6 @@ pub(super) enum CalcCall {
     /// handed over rather than evaluated again: an argument can have side
     /// effects (`min(next-id(), 99)`).
     Args(Vec<Value>),
-    /// Leave the call to the ordinary path, which reports its error.
-    Fallback,
 }
 
 /// An evaluated argument as the value the builtin takes.
@@ -75,13 +73,10 @@ impl<'a> Evaluator<'a> {
     ///   [`CalcCall::Args`]: the caller hands them to the ordinary builtin,
     ///   which computes the result and applies its unit checks (so `sqrt(2)`,
     ///   `sin(1deg)`, `sin(1px)`-the-error all behave exactly as before).
-    /// - When an argument still carries an opaque operand — a `var()`,
-    ///   interpolation, or unknown identifier — the whole call is preserved as a
-    ///   calculation string (`sin(2px + var(--c))`).
-    /// - When an argument reduces to a numeric operation we cannot collapse to a
-    ///   single number (compound/inverse units), returns [`CalcCall::Fallback`] so the
-    ///   builtin re-evaluates and reports its own error, rather than silently
-    ///   preserving a value dart-sass would reject.
+    /// - Otherwise the call is preserved as a calculation string, whether an
+    ///   argument carries an opaque operand (`sin(2px + var(--c))`) or a sum
+    ///   that does not fold (`sqrt(1px + 1vw)`; dart-sass 1.109.0 and 2.3.0,
+    ///   2026-12-26).
     pub(super) fn try_eval_calc_math_call(
         &mut self,
         name: &str,
@@ -94,12 +89,6 @@ impl<'a> Evaluator<'a> {
         // Every argument is a plain number: let the builtin compute.
         if let Some(values) = calc_number_args(&nodes) {
             return Ok(CalcCall::Args(values));
-        }
-        // No opaque operand anywhere: the calculation is purely numeric but did
-        // not collapse (compound/inverse units). Defer to the builtin so it can
-        // raise the dart-sass error instead of us preserving an invalid value.
-        if !nodes.iter().any(calc_node_has_opaque) {
-            return Ok(CalcCall::Fallback);
         }
         let lname = name.to_ascii_lowercase();
         let parts: Vec<String> = nodes.iter().map(|n| n.to_calc_css(self.compressed())).collect();
@@ -357,7 +346,9 @@ impl<'a> Evaluator<'a> {
             // `calc((c*))` and `calc(1 + calc(var(--c)))` as `calc(1 +
             // (var(--c)))`. A clean identifier, number, operation, or complete
             // sub-calculation flattens without extra parens.
-            Expr::Calc { inner, .. } => {
+            // A user `@function calc()` shadows it here too: the call is then a
+            // leaf, whose value `eval_expr` gets from that function.
+            Expr::Calc { inner, .. } if self.in_plain_css || self.lookup_function("calc").is_none() => {
                 if self.in_supports_declaration {
                     let s = self.eval_calc_as(inner, false)?.to_calc_css(self.compressed());
                     return Ok(CalcNode::Str(format!("calc({s})")));

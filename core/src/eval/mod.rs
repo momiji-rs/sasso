@@ -5896,25 +5896,6 @@ fn is_pure_calc_math_function(name: &str) -> bool {
     NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
-/// Whether a calc node carries an opaque operand — a `var()`, interpolation, or
-/// unknown identifier preserved verbatim — anywhere in its tree. Such a node
-/// cannot reduce to a single number, so a math calculation containing it stays
-/// preserved (`sin(2px + var(--c))`).
-fn calc_node_has_opaque(node: &CalcNode) -> bool {
-    // A tree built at run time can be deeper than the stack (#312).
-    if crate::stack::trip() {
-        return true;
-    }
-    match node {
-        CalcNode::Number(_) => false,
-        CalcNode::Str(_) => true,
-        CalcNode::Op { left, right, .. } => calc_node_has_opaque(left) || calc_node_has_opaque(right),
-        // A nested calculation function is already preserved, so a calc holding
-        // it cannot reduce to a single number.
-        CalcNode::Func { .. } => true,
-    }
-}
-
 /// Serialize an unquoted string as dart-sass `_visitUnquotedString` does: each
 /// newline becomes a single space, and any whitespace immediately following a
 /// newline is dropped. Used for `@supports` custom-property values.
