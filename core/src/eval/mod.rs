@@ -7824,9 +7824,14 @@ fn rewrite_with_scopes(
 }
 
 fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, scope: &str) {
-    let mut i = 0;
-    while i < nodes.len() {
-        let drop = match &mut nodes[i] {
+    // One pass: `nodes[..kept]` is the result so far and `nodes[next..]` is
+    // still to visit. What lies between was dropped and is truncated at the
+    // end, because removing each node on its own moves the rest of the list
+    // every time (a module without CSS is one dropped scope).
+    let mut kept = 0;
+    let mut next = 0;
+    while next < nodes.len() {
+        let drop = match &mut nodes[next] {
             // Already rewritten (with its own scope) by rewrite_with_scopes;
             // drop the wrapper when nothing visible remains inside (so its
             // group separator doesn't leave a stray blank line). Post-eval,
@@ -7886,7 +7891,7 @@ fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, s
             _ => false,
         };
         if drop {
-            nodes.remove(i);
+            next += 1;
             // A dropped rule takes its OWN group separator with it — the Blank
             // that follows it (pushed when the next group arrived because this
             // rule had ended a group) — never the Blank before it, which
@@ -7898,27 +7903,33 @@ fn rewrite_nodes(nodes: &mut Vec<OutNode>, plan: &crate::selector::ExtendPlan, s
             // nothing following, is the preceding Blank the dangling one.
             // Inert eval-time markers may trail the dropped rule; look past
             // them for what actually follows.
-            match nodes[i..].iter().position(|n| !n.is_inert_marker()) {
-                Some(k) if matches!(nodes[i + k], OutNode::Blank) => {
-                    nodes.remove(i + k);
+            match nodes[next..].iter().position(|n| !n.is_inert_marker()) {
+                Some(k) if matches!(nodes[next + k], OutNode::Blank) => {
+                    // Close the gap over the markers before it.
+                    nodes[next..=next + k].rotate_right(1);
+                    next += 1;
                 }
                 Some(_) => {}
                 None => {
                     // The preceding node may be an earlier dropped rule's
                     // `GroupEnd`; look back past inert markers too.
-                    if let Some(j) = nodes[..i].iter().rposition(|n| !n.is_inert_marker()) {
+                    if let Some(j) = nodes[..kept].iter().rposition(|n| !n.is_inert_marker()) {
                         if matches!(nodes[j], OutNode::Blank) {
-                            // Removing a PRECEDING node shifts `i` back with it.
-                            nodes.remove(j);
-                            i -= 1;
+                            nodes[j..kept].rotate_left(1);
+                            kept -= 1;
                         }
                     }
                 }
             }
         } else {
-            i += 1;
+            if kept != next {
+                nodes.swap(kept, next);
+            }
+            kept += 1;
+            next += 1;
         }
     }
+    nodes.truncate(kept);
 }
 
 /// True for `@keyframes` and its vendor-prefixed spellings, whose block
