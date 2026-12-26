@@ -77,9 +77,9 @@ Known gaps in that area, measured against 2.3.0 on 2026-12-26:
 - `list.slash()` does not raise the new `list-slash` deprecation warning.
 - In the indented syntax, a line ending in `/` still continues onto the next
   one. Dart Sass 2.3.0 reports `Expected expression.` outside brackets.
-- Some errors have different text or lack the source snippet. For example,
-  `$x: 6/2; a {b: min($x, 9)}` says `(6 / 2) is not a number.` where 2.3.0
-  says `Value (6 / 2) can't be used in a calculation.`
+- Some errors have different text or point elsewhere. For example,
+  `$x: 6/2; a {b: $x * 2}` says `Undefined operation "6 / 2 * 2".` where
+  2.3.0 says `Undefined operation "(6 / 2) * 2".`
 - Compressed `@media (1/2 < width)` and `@supports (a: 1/2)` print `1/2`
   where 2.3.0 prints `1 / 2`. The cause predates the flag: 1.x also drops the
   space in `@supports (a: (1, 2))`.

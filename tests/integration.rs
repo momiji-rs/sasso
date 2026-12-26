@@ -5587,6 +5587,34 @@ fn calculation_functions_evaluate_arguments_once_and_yield_to_modules() {
     }
 }
 
+/// An argument no calculation accepts is reported, not evaluated again: the
+/// second `t()` returns a number, so a retry would compile. A literal that can
+/// never be in one makes the call the legacy function instead. Measured with
+/// dart-sass 1.109.0 on 2026-12-26.
+#[test]
+fn a_failed_calculation_argument_is_not_evaluated_again() {
+    let prelude =
+        "$n: 0; @function t() {$n: $n + 1 !global; @if $n == 1 {@return \"a\"} @return $n} $two: 2;";
+    for (call, message) in [
+        ("min(t(), 9)", "Value \"a\" can't be used in a calculation."),
+        ("round(t())", "Value \"a\" can't be used in a calculation."),
+        ("min((1 2), 1)", "Missing math operator."),
+        ("max(1px + 1s, 1)", "1px and 1s are incompatible."),
+        ("min(\"a\", 1)", "\"a\" is not a number."),
+        ("max([1 2], 1)", "[1 2] is not a number."),
+        (
+            "round(up, -$two, 1)",
+            "Only 1 argument allowed, but 3 were passed.",
+        ),
+    ] {
+        let source = format!("{prelude} a {{b: {call}}}");
+        let error = compile(&source, &Options::default()).expect_err(call).to_string();
+        assert!(error.contains(message), "{call}: {error}");
+    }
+    let css = compile("$x: 2; a {b: min(-$x, 1); c: round(-$x)}", &Options::default());
+    assert_eq!(css.unwrap(), "a {\n  b: -2;\n  c: -2;\n}");
+}
+
 /// A host function takes precedence over a calculation of its name, as
 /// `Options::with_function` documents. sasso's own rule: dart-sass's
 /// `functions` never replace one.

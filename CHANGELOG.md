@@ -43,7 +43,9 @@ Conformance is tracked separately as a ratchet against the official
   `rgb(list.slash(1, 2, 3))` used to compile to `rgb(1, 2, 3)`.
 - `min()`, `max()`, `round()`, `pow()` and the other calculation functions
   evaluate each argument once. `min(next-id(), 99)` used to call `next-id()`
-  twice and use the second result.
+  twice and use the second result. An argument that `min()`, `max()` or `round()`
+  cannot use is now reported with Dart Sass's message instead of being
+  evaluated again.
 - After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
   the module's function, with its errors, instead of the CSS calculation. A
   function registered with `Options::with_function` likewise replaces a

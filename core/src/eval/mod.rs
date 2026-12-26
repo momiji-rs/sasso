@@ -4870,12 +4870,13 @@ fn reparent_nodes(nodes: Vec<OutNode>, parents: &[String]) -> Vec<OutNode> {
     out
 }
 
-/// Whether an expression contains a SassScript-only operator (`%`, a
-/// comparison, boolean logic) that can never appear in a CSS calculation.
-/// dart-sass's parser then treats the whole call as a plain function rather
-/// than a calculation (`round(7 % 3, 1)` is the legacy one-argument
-/// `math.round` — an arity error).
-fn expr_has_non_calc_op(e: &Expr) -> bool {
+/// Whether an expression contains SassScript that can never appear in a CSS
+/// calculation: an operator such as `%`, a comparison or boolean logic, a sign
+/// on anything but a number, or a literal of another type. dart-sass then
+/// treats the whole call as a plain function rather than a calculation
+/// (`round(7 % 3, 1)` is the legacy one-argument `math.round` — an arity error;
+/// `min("a", 1)` says `"a" is not a number.`). dart-sass `isCalculationSafe`.
+fn expr_is_calc_unsafe(e: &Expr) -> bool {
     match e {
         Expr::Binary { op, lhs, rhs, .. } => {
             matches!(
@@ -4890,13 +4891,23 @@ fn expr_has_non_calc_op(e: &Expr) -> bool {
                     | BinOp::And
                     | BinOp::Or
                     | BinOp::SingleEq
-            ) || expr_has_non_calc_op(lhs)
-                || expr_has_non_calc_op(rhs)
+            ) || expr_is_calc_unsafe(lhs)
+                || expr_is_calc_unsafe(rhs)
         }
-        Expr::Div { lhs, rhs, .. } => expr_has_non_calc_op(lhs) || expr_has_non_calc_op(rhs),
-        Expr::Unary { operand, .. } => expr_has_non_calc_op(operand),
-        Expr::Paren(inner) => expr_has_non_calc_op(inner),
-        Expr::List { items, .. } => items.iter().any(expr_has_non_calc_op),
+        Expr::Div { lhs, rhs, .. } => expr_is_calc_unsafe(lhs) || expr_is_calc_unsafe(rhs),
+        // The parser keeps the sign of a literal (`-1px`) as an operator.
+        Expr::Unary { op, operand } => matches!(op, UnOp::Not) || !matches!(**operand, Expr::Number(..)),
+        Expr::Paren(inner) => expr_is_calc_unsafe(inner),
+        Expr::List {
+            items,
+            sep,
+            bracketed,
+        } => {
+            *bracketed || *sep == ListSep::Comma || items.is_empty() || items.iter().any(expr_is_calc_unsafe)
+        }
+        Expr::QuotedString(_) | Expr::Color(_) | Expr::Bool(_) | Expr::Null | Expr::Map(_) | Expr::Parent => {
+            true
+        }
         _ => false,
     }
 }

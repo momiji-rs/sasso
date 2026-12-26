@@ -282,7 +282,7 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Option<Vec<Value>>, Error> {
         if args.iter().any(|a| a.splat || a.name.is_some())
             || !args.iter().any(|a| expr_has_slash_list(&a.value))
-            || args.iter().any(|a| expr_has_non_calc_op(&a.value))
+            || args.iter().any(|a| expr_is_calc_unsafe(&a.value))
         {
             return Ok(None);
         }
@@ -432,11 +432,14 @@ impl<'a> Evaluator<'a> {
                 match &v {
                     Value::Number(_) | Value::Calc(_) | Value::Slash(_, _) => {}
                     Value::Str(s) if !s.quoted => {}
-                    other => {
-                        return Err(Error::unpositioned(format!(
-                            "Value {} can't be used in a calculation.",
-                            calc_value_repr(other)
-                        )));
+                    value => {
+                        let message =
+                            format!("Value {} can't be used in a calculation.", calc_value_repr(value));
+                        return Err(match other {
+                            Expr::Var { name, pos } => Error::at(message, *pos).with_length(1 + name.len()),
+                            Expr::Func(f) => Error::at(message, f.pos).with_length(f.length),
+                            _ => Error::unpositioned(message),
+                        });
                     }
                 }
                 Ok(value_to_calc_node(v))

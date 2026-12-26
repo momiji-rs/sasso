@@ -698,7 +698,7 @@ impl<'a> Evaluator<'a> {
                     // plain function, and the only plain `round` is the legacy
                     // one-argument `math.round` — multi-argument forms are an
                     // arity error (dart-sass).
-                    if args.iter().any(|a| expr_has_non_calc_op(&a.value)) {
+                    if args.iter().any(|a| expr_is_calc_unsafe(&a.value)) {
                         if args.len() > 1 {
                             return Err(Error::at(
                                 format!("Only 1 argument allowed, but {} were passed.", args.len()),
@@ -706,11 +706,12 @@ impl<'a> Evaluator<'a> {
                             ));
                         }
                         // A single argument falls through to the legacy builtin.
-                    } else if let Ok(nodes) = args
-                        .iter()
-                        .map(|a| self.eval_calc_as(&a.value, true))
-                        .collect::<Result<Vec<CalcNode>, Error>>()
-                    {
+                    } else {
+                        let nodes = args
+                            .iter()
+                            .map(|a| self.eval_calc_as(&a.value, true))
+                            .collect::<Result<Vec<CalcNode>, Error>>()
+                            .map_err(|e| e.or_at(*pos, *length))?;
                         let simplified = |i: usize, n: &CalcNode| match n {
                             CalcNode::Number(_) => true,
                             // A leading strategy keyword participates as a
@@ -748,24 +749,23 @@ impl<'a> Evaluator<'a> {
                     && is_calculation
                     && !args.is_empty()
                     && !args.iter().any(|a| a.splat || a.name.is_some())
-                    && !args.iter().any(|a| expr_has_non_calc_op(&a.value))
+                    && !args.iter().any(|a| expr_is_calc_unsafe(&a.value))
                 {
-                    if let Ok(nodes) = args
+                    let nodes = args
                         .iter()
                         .map(|a| self.eval_calc_as(&a.value, true))
                         .collect::<Result<Vec<CalcNode>, Error>>()
-                    {
-                        calc_args = calc_number_args(&nodes);
-                        if calc_args.is_none() {
-                            // A preserved min/max is a first-class Calculation
-                            // (`meta.calc-name`/`calc-args` see it).
-                            return Ok(Value::calc(CalcNode::Func {
-                                name: name.to_ascii_lowercase(),
-                                args: nodes.into(),
-                            }));
-                        }
+                        .map_err(|e| e.or_at(*pos, *length))?;
+                    // The normal builtin path below computes with numbers.
+                    calc_args = calc_number_args(&nodes);
+                    if calc_args.is_none() {
+                        // A preserved min/max is a first-class Calculation
+                        // (`meta.calc-name`/`calc-args` see it).
+                        return Ok(Value::calc(CalcNode::Func {
+                            name: name.to_ascii_lowercase(),
+                            args: nodes.into(),
+                        }));
                     }
-                    // Fall through to the normal builtin path below.
                 }
                 // Evaluate args, expanding any `...` splat into positional /
                 // keyword arguments.

@@ -16,6 +16,7 @@ from the earlier pin.
 | `meta.function-exists("$")` with a function named `\$` | Both return false. Dart Sass 1.109.0 emits a `meta-escape` warning. Sasso accepts the deprecation ID but does not emit this warning. |
 | `--fatal-deprecation=1.107.0,-import` | Dart Sass accepts exclusions. Sasso does not implement this CLI flag. |
 | `meta.inspect(color.hwb(0, 150%, -20%))` | The native 1.109.0 CLI writes `115.38461538461537%` for whiteness inside the inspected string. Sasso rounds it to `115.3846153846%`. Direct CSS output agrees. |
+| Tight `+`/`-` in calculation functions (2026-12-26, also against 2.3.0) | Dart Sass checks the spacing once the function is resolved. It rejects `min(1+2, 4)` and `pow(1+2, 2)`, and accepts `calc(min(1+2))` when a user `@function` replaces `min`. Sasso checks only while parsing inside `calc()`, so it compiles the first two and rejects the last. |
 | Five pinned framework entry points | All five expanded outputs matched. Bootstrap's compressed comment indentation and both external maps still differ. See [the framework comparison](dart-sass-2.md). |
 
 ## Earlier measurements
