@@ -32,6 +32,12 @@ Conformance is tracked separately as a ratchet against the official
 - Color conversions and interpolation preserve missing channel groups.
   Out-of-gamut HWB grays now serialize with `0%` saturation.
 
+### Fixed
+
+- `rgb()`, `hsl()` and `hwb()` reject a slash-separated channels list that
+  does not have exactly two elements, as Dart Sass 1.109.0 does.
+  `rgb(list.slash(1, 2, 3))` used to compile to `rgb(1, 2, 3)`.
+
 ## [0.23.4] - 2026-12-24
 
 ### Changed

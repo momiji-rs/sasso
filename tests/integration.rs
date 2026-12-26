@@ -5527,3 +5527,20 @@ fn attribute_name_escapes_preserve_namespace_boundaries() {
         )
     );
 }
+
+/// Measured with dart-sass 1.109.0 on 2026-12-26.
+#[test]
+fn slash_separated_channels_need_two_elements() {
+    for call in [
+        "rgb(list.slash(1, 2, 3))",
+        "hsl(list.slash(1 2% 3%, 3, 4))",
+        "hwb(list.slash(1 2% 3%, 3, 4))",
+    ] {
+        let source = format!("@use \"sass:list\"; a {{b: {call}}}");
+        let error = compile(&source, &Options::default()).expect_err(call).to_string();
+        assert!(
+            error.contains("$channels: Only 2 slash-separated elements allowed, but 3 were passed."),
+            "{call}: {error}"
+        );
+    }
+}
