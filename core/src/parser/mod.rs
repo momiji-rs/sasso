@@ -503,6 +503,27 @@ fn escaped_source_name(decoded: &str) -> String {
     }
 }
 
+/// The key of a source name with `_` folded to `-`. A leading `_` can turn into
+/// a hyphen that no longer stands unescaped: `$_1` is `$-\31 ` and `$_` is
+/// `$\2d `, so those get the escape. Only a leading `_` does this; the string
+/// `"-1"` names nothing (Dart Sass 1.109.0, 2026-12-26).
+pub(crate) fn fold_underscores(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.contains('_') {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    std::borrow::Cow::Owned(match name.as_bytes() {
+        [b'_'] => "\\2d ".to_owned(),
+        [b'_', digit @ b'0'..=b'9', ..] => format!("-\\{digit:x} {}", name[2..].replace('_', "-")),
+        _ => name.replace('_', "-"),
+    })
+}
+
+/// Whether a source name, as [`source_name`] spells it, is private to its
+/// module. `\2d ` is the name `-`, the one private name that starts escaped.
+pub(crate) fn is_private_name(name: &str) -> bool {
+    name.starts_with(['-', '_']) || name == "\\2d "
+}
+
 /// [`source_name`] for an identifier scanned as a VALUE, whose escapes are
 /// already in the value spelling. That spelling keeps an escaped leading hyphen
 /// (`a: \-b` prints `\-b`), but a function or namespace named by it does not:
@@ -1389,7 +1410,7 @@ impl Parser {
         // escaped. Only fold it to a hyphen after deciding escape positions.
         if normalize_underscores && self.str_scratch[str_start..].contains('_') {
             let _paused = crate::arena::pause();
-            let normalized = self.str_scratch[str_start..].replace('_', "-");
+            let normalized = fold_underscores(&self.str_scratch[str_start..]).into_owned();
             self.str_scratch.replace_range(str_start.., &normalized);
         }
         Ok(())

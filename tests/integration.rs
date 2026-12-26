@@ -5546,6 +5546,15 @@ fn an_escaped_hyphen_names_the_same_member() {
         r"@function -f(){@return 1}a{v:\2d f()}",
         r"@mixin \-m{v:1}a{@include -m}",
         r"@mixin -m{v:1}a{@include \-m}",
+        // `_` folds to `-` before the escape positions are decided.
+        r"$_1:1;a{v:$\2d 1}",
+        r"$-\31 :1;a{v:$_1}",
+        r"$_:1;a{v:$\-}",
+        r"@function _1(){@return 1}a{v:-\31 ()}",
+        r"@function _(){@return 1}a{v:\-()}",
+        r"@mixin _1{v:1}a{@include -\31 }",
+        r"@mixin \-{v:1}a{@include _}",
+        r"@function f($_1){@return $_1}a{v:f($-\31 :1)}",
         r#"@use "sass:math" as \-m;a{v:-m.div(2,2)}"#,
         r#"@use "sass:math" as -m;a{v:\-m.div(2,2)}"#,
     ] {
@@ -5560,6 +5569,12 @@ fn an_escaped_hyphen_names_the_same_member() {
     assert_eq!(
         compile_err(r"@function f($\-a,$-a){@return 1}"),
         "Error: Duplicate parameter."
+    );
+    assert_eq!(
+        css(
+            r#"@use "sass:meta";$_1:1;a{x:meta.variable-exists("_1");y:meta.variable-exists("-\\31 ");z:meta.variable-exists("-1")}"#
+        ),
+        "a {\n  x: true;\n  y: true;\n  z: false;\n}\n"
     );
     // The message quotes the declaration's own spelling.
     assert_eq!(

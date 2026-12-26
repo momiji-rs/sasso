@@ -2843,7 +2843,7 @@ impl Parser {
             name = self.read_ident_name()?;
             // Privacy follows the DECODED name: `ns.\2d priv` is `ns.-priv`
             // (Dart Sass 1.109.0, 2026-12-26).
-            if name.starts_with(['-', '_']) {
+            if is_private_name(&name) {
                 // The caret covers the member name AS WRITTEN, escapes and all.
                 return Err(Error::at(
                     "Private members can't be accessed from outside their modules.",

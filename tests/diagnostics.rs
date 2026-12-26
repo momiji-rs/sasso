@@ -693,7 +693,8 @@ fn an_escaped_member_name_is_private_by_its_decoded_name() {
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(
         dir.join("_lib.scss"),
-        "@mixin -priv { a: b; }\n@function -pf() { @return 1; }\n$-pv: 1;\n",
+        "@mixin -priv { a: b; }\n@function -pf() { @return 1; }\n$-pv: 1;\n\
+         @mixin _ { a: b; }\n@function _() { @return 1; }\n$_: 1;\n",
     )
     .expect("write");
     let entry = dir.join("in.scss");
@@ -714,6 +715,16 @@ fn an_escaped_member_name_is_private_by_its_decoded_name() {
     let block = run("@use \"lib\";\n.a { b: lib.\\2d pf(); }\n");
     assert!(block.starts_with(PRIVATE), "{block}");
     assert_eq!(caret_line(&block), "^^^^^^", "{block}");
+    // `-` is a whole name, and private.
+    for (src, carets) in [
+        ("@use \"lib\";\n.a { @include lib.\\-; }\n", "^^"),
+        ("@use \"lib\";\n.a { b: lib.$\\-; }\n", "^^^^^^^"),
+        ("@use \"lib\";\n.a { b: lib.\\-(); }\n", "^^"),
+    ] {
+        let block = run(src);
+        assert!(block.starts_with(PRIVATE), "{block}");
+        assert_eq!(caret_line(&block), carets, "{block}");
+    }
     // A LITERAL private member keeps dart's privacy error.
     let block = run("@use \"lib\";\n.a { @include lib.-priv; }\n");
     assert!(

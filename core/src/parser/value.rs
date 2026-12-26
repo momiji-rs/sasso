@@ -1534,7 +1534,7 @@ impl Parser {
                 // Sass 1.109.0, 2026-12-26), and the caret covers the whole
                 // `ns.$name` reference as written.
                 let name = self.read_variable_name()?;
-                if name.starts_with('-') {
+                if is_private_name(&name) {
                     return Err(Error::at(
                         "Private members can't be accessed from outside their modules.",
                         name_pos,
@@ -1558,7 +1558,7 @@ impl Parser {
                 // member as written (an escape counts its source bytes).
                 let member = self.read_ident_name()?;
                 if self.sc.peek() == Some('(') {
-                    if member.starts_with(['-', '_']) {
+                    if is_private_name(&member) {
                         return Err(Error::at(
                             "Private members can't be accessed from outside their modules.",
                             member_pos,
