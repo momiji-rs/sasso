@@ -21,6 +21,10 @@ Conformance is tracked separately as a ratchet against the official
 - The Rust and JS deprecation registries accept `deprecation-version`,
   `color-opacity` and `meta-escape`. Alpha channel calls now report
   `color-opacity` where Dart Sass 1.109.0 does.
+- An experimental CLI flag, `--experimental-dart-sass-2`, reads `/` as a list
+  separator the way Dart Sass 2.x does. It is incomplete, may change or go
+  away, and leaves the default 1.x behavior alone. `docs/dart-sass-2.md`
+  lists what it covers.
 
 ### Changed
 
@@ -34,6 +38,26 @@ Conformance is tracked separately as a ratchet against the official
   no longer makes a module member public.
 - Color conversions and interpolation preserve missing channel groups.
   Out-of-gamut HWB grays now serialize with `0%` saturation.
+
+### Fixed
+
+- `rgb()`, `hsl()` and `hwb()` reject a slash-separated channels list that
+  does not have exactly two elements, as Dart Sass 1.109.0 does.
+  `rgb(list.slash(1, 2, 3))` used to compile to `rgb(1, 2, 3)`.
+- `min()`, `max()`, `round()`, `pow()` and the other calculation functions
+  evaluate each argument once. `min(next-id(), 99)` used to call `next-id()`
+  twice and use the second result. An argument that `min()`, `max()` or `round()`
+  cannot use is now reported with Dart Sass's message instead of being
+  evaluated again.
+- `sqrt(1px + 1vw)` and the other math calculations keep a sum they cannot
+  fold instead of failing. A math call left in the CSS, such as
+  `sqrt(var(--x))`, is a calculation to `meta.type-of()` and has its argument
+  count and units checked. A user-defined `calc()` now also applies inside
+  `min()`, `round()`, `pow()` and the rest.
+- After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
+  the module's function, with its errors, instead of the CSS calculation. A
+  function registered with `Options::with_function` likewise replaces a
+  calculation of its name for every argument, as documented.
 
 ## [0.23.4] - 2026-12-24
 

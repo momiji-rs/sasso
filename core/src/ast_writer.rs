@@ -133,7 +133,9 @@ fn write_list(out: &mut String, items: &[Expr], sep: ListSep, bracketed: bool) {
     }
     let joiner = match sep {
         ListSep::Comma => ", ",
-        ListSep::Slash => " / ",
+        // Not " / ": only Dart Sass 2.x has slash list literals, and 2.3.0
+        // suggests `if(sass(true): 1 2; else: 3)` for `if(true, 1/2, 3)`
+        // (measured 2026-12-26).
         _ => " ",
     };
     for (i, item) in items.iter().enumerate() {
