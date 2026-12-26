@@ -14,7 +14,8 @@ Conformance is tracked separately as a ratchet against the official
 ### Added
 
 - `meta.load()` returns a live module reference. `@include meta.css()` emits a
-  module's CSS at the include site. Both are available through `sass:meta`.
+  module's CSS at the include site and checks its extensions there. Unused
+  references leave emitted selectors unchanged and skip CSS serialization errors.
 - The Rust and JS deprecation registries accept `deprecation-version`,
   `color-opacity` and `meta-escape`. Alpha channel calls now report
   `color-opacity` where Dart Sass 1.109.0 does.

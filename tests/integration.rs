@@ -5209,7 +5209,12 @@ fn module_references_emit_css_only_when_requested() {
     for (name, source) in [
         ("theme", "$value: base !default; .item { color: $value }"),
         ("invalid", "a {@extend missing}"),
-        ("bad", "a { b: (c:d) }"),
+        ("bad", "a {b:(c:d)}"),
+        ("base", ".base{x:1}"),
+        ("ref", r#"@use "base"; .ref{@extend .base}"#),
+        ("outer", r#"@use "sass:meta"; @include meta.load-css("bad");"#),
+        ("prop", "a {font:(x:y) {size:1px}}"),
+        ("child", r#"a {font:(x:y) {@error "child"}}"#),
     ] {
         std::fs::write(dir.join(format!("_{name}.scss")), source).unwrap();
     }
@@ -5224,11 +5229,32 @@ a { before: meta.inspect(meta.module-variables($m)) }
         compile(src, &opts).unwrap(),
         "a {\n  before: (\"value\": red);\n}\n\n.wrap .item {\n  color: red;\n}\n\n.item {\n  color: red;\n}"
     );
-    for name in ["invalid", "bad"] {
+    for name in ["invalid", "bad", "outer", "prop"] {
         let src = format!(r#"@use "sass:meta"; $m: meta.load("{name}");"#);
         assert_eq!(compile(&src, &opts).unwrap(), "");
         assert!(compile(&format!("{src} @include meta.css($m);"), &opts).is_err());
     }
+    // Dart Sass 1.109.0 (2026-12-25). A reference can extend a shared
+    // dependency only in the copy emitted by meta.css().
+    let src = r#"@use "sass:meta"; @use "base"; $m:meta.load("ref");"#;
+    assert_eq!(compile(src, &opts).unwrap(), ".base {\n  x: 1;\n}");
+    assert_eq!(
+        compile(&format!("{src} @include meta.css($m);"), &opts).unwrap(),
+        ".base {\n  x: 1;\n}\n\n.base, .ref {\n  x: 1;\n}"
+    );
+    let src = r#"@use "sass:meta"; $m:meta.load("invalid"); @include meta.css($m); @error "later";"#;
+    assert_eq!(
+        compile(src, &opts).unwrap_err().message,
+        "The target selector was not found.\nUse \"@extend missing !optional\" to avoid this error."
+    );
+    let src = r#"@use "sass:meta"; $m:meta.load("child");"#;
+    assert_eq!(compile(src, &opts).unwrap_err().message, "\"child\"");
+    let src = r#"@use "sass:meta"; $m:meta.load("bad"); @include meta.css($m);"#;
+    let err = compile(src, &opts.with_url("entry.scss"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1 │ a {b:(c:d)}\n  │      ^^^^^"), "{err}");
+    assert!(err.contains("_bad.scss 1:6"), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -5293,5 +5319,34 @@ a {
     assert_eq!(
         css_compressed(input),
         r#"a{all:lab(none none none);pair:oklch(.5689655172 none none);one:color(xyz .1692860178 .1822655741 .0791361472);mixed:lab(35 none none);hwb:red;legacy:rgb(30.3546460332%,34.6514097909%,30.3308202036%);above:hsl(0,0%,115.3846153846%);below:hsl(0,0%,-15.3846153846%)}"#
+    );
+}
+
+// Dart Sass 1.109.0, 2026-12-25.
+#[test]
+fn meta_css_argument_validation_order() {
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css($foo:1)"),
+        "Error: Missing argument $module."
+    );
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css(1,$module:1)"),
+        "Error: Argument $module was passed both by position and by name."
+    );
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css(1,$foo:1)"),
+        "Error: No parameter named $foo."
+    );
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css(1,2)"),
+        "Error: Only 1 argument allowed, but 2 were passed."
+    );
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css(1,$foo:1,$bar:2)"),
+        "Error: No parameters named $foo or $bar."
+    );
+    assert_eq!(
+        compile_err("@use \"sass:meta\";@include meta.css(1,2,$foo:1)"),
+        "Error: Only 1 positional argument allowed, but 2 were passed."
     );
 }

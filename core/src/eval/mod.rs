@@ -2191,10 +2191,18 @@ impl<'a> Evaluator<'a> {
                 return Err(e);
             }
         }
-        self.apply_extends(out)?;
-        for (origin, error) in &self.deferred_css_errors {
-            if self.module_emitted(origin) {
-                return Err(error.clone());
+        self.apply_extends(out, None)?;
+        if !self.deferred_css_errors.is_empty() {
+            let main = self.module_closure("");
+            let copies = self.load_css_copies.borrow();
+            for (origin, error) in &self.deferred_css_errors {
+                if main.contains(origin)
+                    || copies
+                        .iter()
+                        .any(|c| c.source_module == *origin && main.contains(&c.copy_key))
+                {
+                    return Err(error.clone());
+                }
             }
         }
         hoist_css_imports(out);
@@ -3495,13 +3503,19 @@ impl<'a> Evaluator<'a> {
                     pos,
                     end_line,
                     value_pos,
+                    value_len,
                 } => {
                     if sink.is_top() {
                         return Err(Error::at("top-level declarations aren't allowed", *pos));
                     }
-                    if let Some(oi) =
-                        self.eval_decl(property, value, *important, *pos, *end_line, *value_pos)?
-                    {
+                    if let Some(oi) = self.eval_decl(
+                        property,
+                        value,
+                        *important,
+                        *pos,
+                        *end_line,
+                        (*value_pos, *value_len),
+                    )? {
                         sink.push_item(oi);
                         self.last_child_invisible = false;
                     }
@@ -4114,6 +4128,18 @@ impl<'a> Evaluator<'a> {
         text
     }
 
+    // Dart Sass 1.109.0 (2026-12-25) validates CSS values at serialization.
+    // Keep the originating file and frames before leaving a reference load.
+    fn invalid_css_value(&mut self, error: Error) -> Result<(), Error> {
+        if !self.loading_reference {
+            return Err(error);
+        }
+        let error = self.finalize_error(error);
+        self.deferred_css_errors
+            .push((self.current_module.clone(), error));
+        Ok(())
+    }
+
     fn eval_decl(
         &mut self,
         property: &Template,
@@ -4121,7 +4147,7 @@ impl<'a> Evaluator<'a> {
         important: bool,
         pos: Pos,
         end_line: u32,
-        value_pos: Pos,
+        (value_pos, value_len): (Pos, u16),
     ) -> Result<Option<OutItem>, Error> {
         let name = trim_shared(self.eval_template_shared(property)?);
         let prop = match &self.decl_prefix {
@@ -4136,18 +4162,14 @@ impl<'a> Evaluator<'a> {
         // CSS value, nested inside a list too. The message is built out of
         // line, where it costs `eval_decl` nothing.
         if let Some(error) = find_not_css(&value)
-            .map(|bad| not_a_css_value(bad, pos))
+            .map(|bad| not_a_css_value(bad, value_pos))
             .or_else(|| {
                 matches!(&value, Value::List(l) if l.items.is_empty() && !l.bracketed)
-                    .then(|| Error::at("() isn't a valid CSS value.", pos))
+                    .then(|| Error::at("() isn't a valid CSS value.", value_pos))
             })
         {
-            if self.loading_reference {
-                self.deferred_css_errors
-                    .push((self.current_module.clone(), error));
-                return Ok(None);
-            }
-            return Err(error);
+            self.invalid_css_value(error.with_length(value_len as usize))?;
+            return Ok(None);
         }
         let vstr = self.declared_css(&value);
         // A value that serializes to nothing (an empty unquoted string, an
@@ -4238,22 +4260,25 @@ impl<'a> Evaluator<'a> {
             let value = self.eval_expr(value_expr)?;
             if !matches!(value, Value::Null) {
                 if let Some(bad) = find_not_css(&value) {
-                    return Err(not_a_css_value(bad, ps.pos));
+                    self.invalid_css_value(
+                        not_a_css_value(bad, ps.value_pos).with_length(ps.value_len as usize),
+                    )?;
+                } else {
+                    let vstr = self.declared_css(&value);
+                    sink.push_item(OutItem::Decl {
+                        prop: full.clone(),
+                        value: vstr,
+                        important: ps.important,
+                        custom: false,
+                        // No usable end line of its own (the value precedes the
+                        // `{…}` block); the trailing-comment rule stays disabled.
+                        lines: SrcLines::default(),
+                        // A property set's leading value carries no mapping today
+                        // (its `lines` are already blank), so neither does its
+                        // value — leaving both unmapped stays self-consistent.
+                        value_span: VarSpan::default(),
+                    });
                 }
-                let vstr = self.declared_css(&value);
-                sink.push_item(OutItem::Decl {
-                    prop: full.clone(),
-                    value: vstr,
-                    important: ps.important,
-                    custom: false,
-                    // No usable end line of its own (the value precedes the
-                    // `{…}` block); the trailing-comment rule stays disabled.
-                    lines: SrcLines::default(),
-                    // A property set's leading value carries no mapping today
-                    // (its `lines` are already blank), so neither does its
-                    // value — leaving both unmapped stays self-consistent.
-                    value_span: VarSpan::default(),
-                });
             }
         }
         let saved = self.decl_prefix.replace(full);
@@ -7253,7 +7278,9 @@ fn first_media_error(
     type Key<'k> = (&'k str, &'k crate::selector::Complex, &'k crate::selector::Simple);
     let mut index: HashMap<Key<'_>, usize> = HashMap::default();
     let mut groups: Vec<MediaGroup<'_>> = Vec::new();
-    for (j, (pe, ext)) in extends.iter().zip(extensions).enumerate() {
+    for ext in extensions {
+        let j = ext.reg_idx;
+        let pe = &extends[j];
         if !in_media.contains(&pe.target) {
             continue;
         }

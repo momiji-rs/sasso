@@ -357,6 +357,14 @@ pub(super) fn require<'v>(
     })
 }
 
+pub(crate) fn verify_css_mixin_args(
+    args: &[Value],
+    named: &[(String, Value)],
+    pos: Pos,
+) -> Result<(), Error> {
+    verify_args(&f("css", None, &["module"], 1), args, named, pos)
+}
+
 /// dart's `ArgumentDeclaration.verify` for a built-in, in the order dart
 /// raises it. Measured 2026-09-28 against dart-sass 1.104.1 across all 116
 /// module members; the numbers are how many of them answered each way.

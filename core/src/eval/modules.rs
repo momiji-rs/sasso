@@ -16,16 +16,21 @@ enum LoadMode {
 pub(super) type SavedModuleFile = (Rc<str>, Rc<str>, Option<Rc<str>>, Rc<CanonicalUrl>);
 
 impl<'a> Evaluator<'a> {
-    pub(super) fn module_emitted(&self, key: &str) -> bool {
-        self.module_cache
-            .borrow()
-            .get(key)
-            .map_or(true, |m| m.emitted_main.get())
-            || self
-                .load_css_copies
-                .borrow()
-                .iter()
-                .any(|copy| copy.source_module == key)
+    pub(super) fn module_closure(&self, start: &str) -> crate::fxhash::FxHashSet<String> {
+        let deps = self.module_deps.borrow();
+        let mut seen: crate::fxhash::FxHashSet<String> = crate::fxhash::FxHashSet::default();
+        seen.insert(start.to_string());
+        let mut stack = vec![start.to_string()];
+        while let Some(k) = stack.pop() {
+            if let Some(nexts) = deps.get(&k) {
+                for n in nexts {
+                    if seen.insert(n.clone()) {
+                        stack.push(n.clone());
+                    }
+                }
+            }
+        }
+        seen
     }
 
     /// Register an `@extend` directive: validate the (interpolation-resolved)
@@ -239,37 +244,40 @@ impl<'a> Evaluator<'a> {
     /// Post-eval extension pass: rewrite every emitted style-rule selector list
     /// according to the collected `@extend` directives, drop placeholder-only
     /// rules, and error on an unmatched non-`!optional` extend.
-    pub(super) fn apply_extends(&mut self, out: &mut Vec<OutNode>) -> Result<(), Error> {
+    pub(super) fn apply_extends(
+        &mut self,
+        out: &mut Vec<OutNode>,
+        copy_start: Option<usize>,
+    ) -> Result<(), Error> {
         // Per-origin upstream closures over the recorded load edges (the
         // module keys each origin can see, including itself).
         let deps = self.module_deps.borrow();
-        let bfs = |start: &str| {
-            let mut seen: crate::fxhash::FxHashSet<String> = crate::fxhash::FxHashSet::default();
-            seen.insert(start.to_string());
-            let mut stack = vec![start.to_string()];
-            while let Some(k) = stack.pop() {
-                if let Some(nexts) = deps.get(&k) {
-                    for n in nexts {
-                        if seen.insert(n.clone()) {
-                            stack.push(n.clone());
-                        }
-                    }
-                }
-            }
-            seen
-        };
         let mut raw_cache: HashMap<String, crate::fxhash::FxHashSet<String>> = HashMap::default();
         for pe in &self.extends {
             if raw_cache.contains_key(&pe.origin) {
                 continue;
             }
-            let seen = bfs(&pe.origin);
+            let seen = self.module_closure(&pe.origin);
             raw_cache.insert(pe.origin.clone(), seen);
         }
         // A `meta.load-css` or `@import` copy scope is visible to any origin
         // inside the copied subtree (the clone carries that subtree's own
         // extensions, plus any re-cloned embedded copy scopes).
         let copies = self.load_css_copies.borrow();
+        // A meta.css() check sees only copies created by this include. The
+        // final pass sees only edges reachable from the entrypoint, including
+        // copies embedded in emitted modules. A reference is not a load edge.
+        let main_reach = match copy_start {
+            Some(start) => copies[start..].iter().map(|c| c.copy_key.clone()).collect(),
+            None if self.extends.is_empty() => crate::fxhash::FxHashSet::default(),
+            None => self.module_closure(""),
+        };
+        let copied: crate::fxhash::FxHashSet<_> = copies
+            .iter()
+            .filter(|c| main_reach.contains(&c.copy_key))
+            .map(|c| c.source_module.clone())
+            .collect();
+        raw_cache.retain(|origin, _| main_reach.contains(origin) || copied.contains(origin));
         let cloned_from_map: HashMap<&str, &str> = copies
             .iter()
             .map(|c| (c.copy_key.as_str(), c.cloned_from.as_str()))
@@ -319,7 +327,6 @@ impl<'a> Evaluator<'a> {
             let snap = raw_cache.clone();
             let copy_keys: crate::fxhash::FxHashSet<&str> =
                 copies.iter().map(|c| c.copy_key.as_str()).collect();
-            let main_reach = bfs("");
             for (origin, set) in raw_cache.iter_mut() {
                 if !origin.is_empty() && !main_reach.contains(origin) {
                     set.retain(|s| copy_keys.contains(s.as_str()));
@@ -341,6 +348,9 @@ impl<'a> Evaluator<'a> {
             .collect();
         let mut extensions: Vec<crate::selector::Extension> = Vec::new();
         for (reg_idx, pe) in self.extends.iter().enumerate() {
+            if !closure_cache.contains_key(&pe.origin) {
+                continue;
+            }
             let mut extenders = Vec::new();
             let mut extender_breaks = Vec::new();
             for (i, ext) in pe.extenders.iter().enumerate() {
@@ -406,7 +416,7 @@ impl<'a> Evaluator<'a> {
             if !copies.is_empty() {
                 let base_count = sites.len();
                 for (copy_idx, copy) in copies.iter().enumerate() {
-                    if copy.media_unreachable {
+                    if copy.media_unreachable || !main_reach.contains(&copy.copy_key) {
                         continue;
                     }
                     for (orig_idx, orig) in sites[..base_count].iter().enumerate() {
@@ -550,7 +560,6 @@ impl<'a> Evaluator<'a> {
                 crate::selector::Simple::Placeholder(n) if n.starts_with('-') || n.starts_with('_'));
             if !ext.optional
                 && !ext.matched.get()
-                && self.module_emitted(&pe.origin)
                 && !self.bogus_selectors.iter().any(|b| b.site().contains(&pe.target))
                 && !(self.placeholder_rules.iter().map(TargetSite::site))
                     .chain(self.empty_rules.iter().map(EmptyRule::site))
@@ -743,22 +752,17 @@ impl<'a> Evaluator<'a> {
         if content.is_some() {
             return Err(Error::at("Mixin doesn't accept a content block.", pos));
         }
-        let value = match (args.as_slice(), named.as_slice()) {
-            ([value], []) => value,
-            ([], [(name, value)]) if name == "module" => value,
-            ([], []) => return Err(Error::at("Missing argument $module.", pos)),
-            _ => {
-                return Err(Error::at(
-                    format!(
-                        "Only 1 argument allowed, but {} were passed.",
-                        args.len() + named.len()
-                    ),
-                    pos,
-                ))
-            }
-        };
+        crate::builtins::verify_css_mixin_args(&args, &named, pos)?;
+        let value = args.first().unwrap_or_else(|| &named[0].1);
         if let ModuleRef::User(module) = self.module_ref(value, pos)? {
+            let start = self.load_css_copies.borrow().len();
             let nodes = self.clone_module_css(&module.key);
+            // Validate the copied subtree before executing later statements.
+            // Keep the original nodes for the final pass so caller extensions
+            // can still participate and selectors are rewritten only once.
+            if !self.extends.is_empty() {
+                self.apply_extends(&mut nodes.clone(), Some(start))?;
+            }
             let nodes = regroup_load_css_copy(nodes, &mut false);
             splice_nodes(sink, reparent_nodes(nodes, parents));
         }
