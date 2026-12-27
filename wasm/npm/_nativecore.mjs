@@ -117,13 +117,13 @@ export function errMessage(e) {
 }
 
 /**
- * A Windows drive-letter path would false-positive a naive scheme test.
- *
- * Style-INDEPENDENT on purpose, unlike `isAbsolute` below: this one guards a
- * URL parse, and `new URL("C:\\x")` builds a `c:` URL on every platform.
+ * Whether `s` is a URL rather than a path. `C:\\x` is never one: `new URL` would
+ * build a `c:` URL from it on every platform. `c:/x` is a path on Windows and
+ * elsewhere a URL with a one-letter scheme, which an importer may use.
  */
 export function hasScheme(s) {
-  return /^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[A-Za-z]:[\\/]/.test(s);
+  const drive = process.platform === "win32" ? /^[a-z]:[\\/]/i : /^[a-z]:\\/i;
+  return /^[a-z][a-z0-9+.-]*:/i.test(s) && !drive.test(s);
 }
 
 /** Coerce a path or URL to a URL for `loadedUrls` (scheme-aware). */

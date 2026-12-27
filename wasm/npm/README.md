@@ -58,7 +58,7 @@ interface CompileResult { css: string; loadedUrls: URL[]; sourceMap?: object }
   whatever loaded the file it is written in (the disk for a file from disk, and
   for an importer's file only that importer, with the URL already resolved),
   then to `importers`, then to `loadPaths`. `compileString`'s `importer` names
-  the importer of the entry itself and needs `url`. All loaded URLs are reported in `loadedUrls`.
+  the importer of the entry itself. All loaded URLs are reported in `loadedUrls`.
 - A Sass error throws an `Exception` (an `Error` subclass with `name ===
   "Exception"`, the raw `sassMessage`, and a `span` — `{ url, start, end }`).
 - **Warnings.** `@warn` / `@debug` / deprecation warnings print to stderr by

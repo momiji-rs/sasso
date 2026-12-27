@@ -94,7 +94,7 @@ export interface StringOptions extends Options {
   /**
    * The importer that {@link url} came from: relative urls in `source` are
    * resolved against `url` and go to it first. Without one, a `file:` url uses
-   * the filesystem. Needs `url`.
+   * the filesystem. Without a `url` it gets relative urls as written.
    */
   importer?: Importer | FileImporter;
   /** The syntax of `source`. Defaults to `"scss"`. */

@@ -39,6 +39,7 @@ import {
   isThenable,
   makeFsImporter,
   makeWalk,
+  hasUrlScheme,
   normalizeImporter,
   syntaxCode,
   syntaxForPath,
@@ -149,10 +150,9 @@ function frameLoad(res) {
  * returns a thenable. `asyncHostFn` delivers a plain value without an asyncify
  * unwind, so fully-sync chains (loadPaths, sync importers) never suspend.
  *
- * `entryUrl` is the `url` option of a string compile, the only kind that can
- * have an `importer`.
+ * `isString`: a string compile, the only kind that can have an `importer`.
  */
-function buildChain(options, async, entryUrl = null) {
+function buildChain(options, async, isString = false) {
   const userImporters = (options.importers || []).map((i) => normalizeImporter(i, async));
   // dart-sass `quietDeps`: the canonical URLs reached through a load path or a
   // custom importer, plus whatever those load relatively. Filled in as the
@@ -169,18 +169,22 @@ function buildChain(options, async, entryUrl = null) {
   // `quietDeps`); the fs importer decides for itself, by load path.
   // What the entry's own importer loads is the entry's side, not a dependency,
   // unless a dependency asked for it.
-  const entryImporter = options.importer && entryUrl ? normalizeImporter(options.importer, async) : null;
+  const entryImporter = isString && options.importer ? normalizeImporter(options.importer, async) : null;
   const note = (canon, r, containing) => {
     byCanonical.set(canon, r);
     if (r === fsImporter) return;
     if (r !== entryImporter || deps.has(containing)) deps.add(canon);
   };
-  if (entryImporter) byCanonical.set(toFileUrl(entryUrl).href, entryImporter);
+  if (entryImporter && options.url) byCanonical.set(toFileUrl(options.url).href, entryImporter);
   // Without an `importer` the entry has no recorded owner; dart gives it the filesystem when its url
   // is a `file:` one, and no importer of its own otherwise.
   const baseOf = (containing) =>
-    byCanonical.get(containing) ?? (/^file:/i.test(containing) ? fsImporter : null);
-  const canonicalize = makeWalk(resolvers, baseOf, note);
+    !containing ? entryImporter : byCanonical.get(containing) ?? (/^file:/i.test(containing) ? fsImporter : null);
+  const walk = makeWalk(resolvers, baseOf, note);
+  // An entry without a `url` still has a name in the engine ("stdin", when a
+  // source map is wanted), which is no containing URL.
+  const canonicalize = (url, fromImport, containing) =>
+    walk(url, fromImport, containing && hasUrlScheme(containing) ? containing : null);
   return {
     loaded,
     deps,
@@ -952,7 +956,7 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
     if (typeof source !== "string") {
       throw new TypeError("compileString(source): source must be a string");
     }
-    const chain = buildChain(options, false, options.url);
+    const chain = buildChain(options, false, true);
     const instance = syncInstance();
     const callbacks = registerFunctions(instance, options);
     const prevChain = syncChain;
@@ -1011,7 +1015,7 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
       if (typeof source !== "string") {
         throw new TypeError("compileStringAsync(source): source must be a string");
       }
-      const chain = buildChain(options, true, options.url);
+      const chain = buildChain(options, true, true);
       engine.functions = registerFunctions(engine.ex, options);
       engine.chain = chain;
       engine.logger = options.logger ?? null;

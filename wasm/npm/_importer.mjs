@@ -84,8 +84,26 @@ function lexicalNormalize(path) {
   return s;
 }
 
-// One precedence tier: collect existing candidates, returning a single match,
-// `"ambiguous"` for >1 at the same tier, or `null` for none.
+/**
+ * `path` as dart shows it in a message: relative to the working directory,
+ * unless that takes more segments than the absolute path (`pretty` in
+ * ../../core/src/pathstyle.rs).
+ */
+function prettyPath(path) {
+  const abs = canonicalFsPath(path);
+  let rel;
+  try {
+    rel = nodePath.relative(canonicalFsPath(process.cwd()), abs);
+  } catch {
+    return abs; // the working directory is gone
+  }
+  const count = (p) => p.split(nodePath.sep).length;
+  return count(rel) > count(abs) ? abs : rel;
+}
+
+// One precedence tier: the single match, or `null` for none. More than one is
+// dart's error; reporting a miss would let a later importer answer with a
+// different file.
 function tierExact(dir, stem, exts, importOnly) {
   const found = [];
   const suffix = importOnly ? ".import" : "";
@@ -96,16 +114,18 @@ function tierExact(dir, stem, exts, importOnly) {
     }
   }
   if (found.length === 0) return null;
-  if (found.length > 1) return "ambiguous";
+  if (found.length > 1) {
+    throw new Error(["It's not clear which file to import. Found:", ...found.map(prettyPath)].join("\n  "));
+  }
   return found[0];
 }
 
 function tierWithExtensions(dir, stem, importOnly) {
-  return tierExact(dir, stem, ["scss", "sass"], importOnly);
+  return tierExact(dir, stem, ["sass", "scss"], importOnly);
 }
 
 // Resolve `path` against `base` following dart-sass precedence. Returns an
-// absolute path, the sentinel `"ambiguous"`, or `null` (not found here).
+// absolute path or `null` (not found here), and throws for an ambiguous match.
 function resolveInBase(base, path, allowImportOnly) {
   const normalized = lexicalNormalize(path);
   const parsed = nodePath.posix.parse(normalized.replace(/\\/g, "/"));
@@ -182,9 +202,6 @@ function loadFsPath(path) {
   return { contents, syntax: syntaxForPath(path), sourceMapUrl: null };
 }
 
-/** A tier matched more than one file: dart errors, sasso reports a miss. */
-const AMBIGUOUS = Symbol("ambiguous");
-
 /**
  * The Node-fs half of the chain: `relative` looks beside the containing file,
  * `canonicalize` in `loadPaths`, both with dart-faithful partial/index/
@@ -206,7 +223,7 @@ export function makeFsImporter(loadPaths, deps) {
   const bases = (loadPaths || []).map((p) => String(p));
   const caseCache = new Map();
   return {
-    /** Beside `containingHref`, a `file:` URL. May return `AMBIGUOUS`. */
+    /** Beside `containingHref`, a `file:` URL. */
     relative(url, fromImport, containingHref) {
       let dir;
       try {
@@ -216,7 +233,6 @@ export function makeFsImporter(loadPaths, deps) {
       }
       const r = resolveInBase(dir, url, fromImport);
       if (r === null) return null;
-      if (r === "ambiguous") return AMBIGUOUS;
       const href = canonicalHrefFor(r, caseCache);
       if (deps && deps.has(containingHref)) deps.add(href);
       return href;
@@ -234,7 +250,6 @@ export function makeFsImporter(loadPaths, deps) {
       }
       for (const base of bases) {
         const r = resolveInBase(base, path, fromImport);
-        if (r === "ambiguous") return null;
         if (r) {
           const href = canonicalHrefFor(r, caseCache);
           if (deps) deps.add(href);
@@ -258,7 +273,7 @@ export function makeFsImporter(loadPaths, deps) {
 // --- resolution order ------------------------------------------------------
 
 /** Whether `url` is absolute, i.e. carries a scheme. A Windows drive does not count. */
-function hasUrlScheme(url) {
+export function hasUrlScheme(url) {
   return /^[a-z][a-z0-9+.-]*:/i.test(url) && !(process.platform === "win32" && /^[a-z]:[\\/]/i.test(url));
 }
 
@@ -302,6 +317,8 @@ function resolveUrl(url, baseHref) {
  * importer loaded reaches a sibling on disk only if that importer says so.
  *
  * `baseOf(containingHref, owned)` names the importer for step 1, or `null`.
+ * Without a containing URL (an entry with no `url`) it is asked for the url as
+ * written.
  * `note(canonicalHref, resolver, containingHref)` records who answered. Maybe-async: the result
  * is a plain value unless a resolver returned a thenable.
  */
@@ -312,7 +329,7 @@ export function makeWalk(resolvers, baseOf, note) {
   const relative = new Map();
   const askBase = (base, url, fromImport, containing) => {
     if (base.relative) return base.relative(url, fromImport, containing);
-    const resolved = resolveUrl(url, containing);
+    const resolved = containing ? resolveUrl(url, containing) : url;
     let cache = relative.get(base);
     if (!cache) relative.set(base, (cache = new Map()));
     const key = `${fromImport ? 1 : 0}${resolved}`;
@@ -325,7 +342,7 @@ export function makeWalk(resolvers, baseOf, note) {
       let r;
       let canon;
       if (i < 0) {
-        r = containing && !hasUrlScheme(url) ? baseOf(containing, owned) : null;
+        r = hasUrlScheme(url) ? null : baseOf(containing, owned);
         if (!r) continue;
         canon = askBase(r, url, fromImport, containing);
       } else {
@@ -339,7 +356,6 @@ export function makeWalk(resolvers, baseOf, note) {
           return c;
         });
       }
-      if (canon === AMBIGUOUS) return null;
       if (canon != null) {
         note(canon, r, containing);
         return canon;
@@ -406,29 +422,27 @@ function wrapImporter(imp, async) {
  * precedence and read. (`async` = await an async `findFileUrl`.)
  */
 function wrapFileImporter(imp, async) {
-  const finish = (r, fromImport) => {
+  const finish = (r, url, fromImport) => {
     if (r == null) return null;
     const fileUrl = r instanceof URL ? r : new URL(r);
     if (fileUrl.protocol !== "file:") {
-      throw new Error(
-        `sasso: FileImporter.findFileUrl must return a file: URL, got ${fileUrl.protocol}`,
-      );
+      throw new Error(`The findFileUrl() must return a URL with scheme file://, was "${url}".`);
     }
     const target = fileURLToPath(fileUrl);
     const resolved = resolveInBase(nodePath.dirname(target), nodePath.basename(target), fromImport);
-    return !resolved || resolved === "ambiguous" ? null : canonicalHrefFor(resolved, null);
+    return resolved ? canonicalHrefFor(resolved, null) : null;
   };
   return {
     canonicalize(url, fromImport, containingHref) {
       // A `file:` URL is already the answer `findFileUrl` would give, so dart
       // resolves it on disk without asking.
-      if (/^file:/i.test(url)) return finish(url, fromImport);
+      if (/^file:/i.test(url)) return finish(url, url, fromImport);
       const raw = imp.findFileUrl(url, ctxFor(fromImport, containingHref));
       if (isThenable(raw)) {
         if (!async) throw new Error(ASYNC_UNSUPPORTED);
-        return Promise.resolve(raw).then((r) => finish(r, fromImport));
+        return Promise.resolve(raw).then((r) => finish(r, url, fromImport));
       }
-      return finish(raw, fromImport);
+      return finish(raw, url, fromImport);
     },
     load(canonicalHref) {
       // `loadFsPath` returns null on ENOENT and throws on a bad read,

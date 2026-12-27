@@ -50,9 +50,13 @@ function containingHref(s) {
  * settle synchronously (`normalizeImporter(imp, false)` already throws on a
  * Promise, same contract as the wasm sync path).
  */
-function makeBridge(options, asyncMode, entryHref = null) {
+function makeBridge(options, asyncMode, stringCompile = null) {
   const resolvers = (options.importers || []).map((i) => normalizeImporter(i, asyncMode));
   const byCanonical = new Map();
+  // Only a string compile can have an `importer`; it passes `{ url }`.
+  const entryImporter =
+    stringCompile && options.importer ? normalizeImporter(options.importer, asyncMode) : null;
+  if (entryImporter && stringCompile.url) byCanonical.set(stringCompile.url, entryImporter);
   const callbacks = options.functions ? Object.values(options.functions) : [];
   const logger = options.logger ?? null;
 
@@ -61,11 +65,12 @@ function makeBridge(options, asyncMode, entryHref = null) {
   // importer loaded the containing file.
   const walk = makeWalk(
     resolvers,
-    (containing, owned) => (owned ? (byCanonical.get(containing) ?? null) : null),
+    (containing, owned) => {
+      if (owned) return byCanonical.get(containing) ?? null;
+      return containing ? null : entryImporter;
+    },
     (canon, r) => byCanonical.set(canon, r),
   );
-  const entryImporter = options.importer && entryHref ? normalizeImporter(options.importer, asyncMode) : null;
-  if (entryImporter) byCanonical.set(entryHref, entryImporter);
 
   // kind handlers produce a settled-or-thenable [rc, syntax, s1, s2, buf].
   const handlers = {
@@ -167,7 +172,7 @@ const sliceReply = (r) => [r[0], r[1], r[2] ?? null, r[3] ?? null, r[4] ?? null]
 /** A string compile's config: the only kind that can have an `importer`. */
 function stringCfg(options, urlForCore) {
   const cfg = buildCfg(options, syntaxCode(options.syntax), urlForCore);
-  if (options.importer && urlForCore) cfg.hasUserImporters = cfg.entryImporter = true;
+  if (options.importer) cfg.hasUserImporters = cfg.entryImporter = true;
   return cfg;
 }
 
@@ -177,7 +182,7 @@ function compileString(source, options = {}) {
   }
   const { origHref, urlForCore } = entryUrls(options.url);
   const cfg = stringCfg(options, urlForCore);
-  const bridge = makeBridge(options, false, urlForCore);
+  const bridge = makeBridge(options, false, { url: urlForCore });
   let nat;
   try {
     nat = native.compileStringSync(source, cfg, bridge);
@@ -193,7 +198,7 @@ function compileStringAsync(source, options = {}) {
   }
   const { origHref, urlForCore } = entryUrls(options.url);
   const cfg = stringCfg(options, urlForCore);
-  const bridge = makeBridge(options, true, urlForCore);
+  const bridge = makeBridge(options, true, { url: urlForCore });
   return native.compileStringAsync(source, cfg, bridge).then(
     (nat) => makeResult(nat, origHref),
     (e) => {

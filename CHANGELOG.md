@@ -58,6 +58,10 @@ Conformance is tracked separately as a ratchet against the official
   `file:` URLs, and `loadPaths` accept absolute paths and `file:` URLs.
 - `compileString` and `compileStringAsync` honour the `importer` option, which
   was ignored.
+- `compileString` with `sourceMap: true`, a custom importer and no `url` no
+  longer fails with `Invalid URL` on the wasm engine.
+- The native addon no longer reports a canonical URL with a one-letter scheme
+  (`v:/d/a`) as a file in the working directory on macOS and Linux.
 - An `@import` loop is detected by the file, not by the text of the import. Two
   different files imported under the same name (`a` and, from `sub/_b.scss`,
   `sub/_a.scss` as `a`) were rejected as a loop, and a real loop was reported

@@ -304,6 +304,52 @@
     "A?~d in FS/entry.scss =>wirt:d",
     "A!wirt:d"
   ],
+  "loopUse": [
+    "ERR Module loop: this module is already being loaded."
+  ],
+  "loopImport": [
+    "ERR This file is already being loaded."
+  ],
+  "loopMixed": [
+    "ERR Module loop: this module is already being loaded."
+  ],
+  "ambRel": [
+    "ERR It's not clear which file to import. Found:"
+  ],
+  "ambImport": [
+    "ERR It's not clear which file to import. Found:"
+  ],
+  "ambLP": [
+    "ERR It's not clear which file to import. Found:"
+  ],
+  "ambFF": [
+    "ERR It's not clear which file to import. Found:",
+    "F?~a =>FS/amb"
+  ],
+  "ffNotFile": [
+    "ERR The findFileUrl() must return a URL with scheme file://, was \"~a\".",
+    "F?~a =>virt:a"
+  ],
+  "oneLetterScheme": [
+    ".b{c:d;} L:v:/d/a,v:/d/b",
+    "A?v:/d/a =>v:/d/a",
+    "A!v:/d/a",
+    "A?v:/d/b =>v:/d/b",
+    "A!v:/d/b"
+  ],
+  "entryImpNoUrl": [
+    ".b{c:d;} L:virt:b",
+    "E?b =>virt:b",
+    "E!virt:b"
+  ],
+  "entryImpNoUrlMap": [
+    ".b{c:d;}.c{c:d;} L:virt:b,virt:c",
+    "E?b =>virt:b",
+    "E!virt:b",
+    "E?c",
+    "A?c =>virt:c",
+    "A!virt:c"
+  ],
   "noUrl": [
     "ERR Can't find stylesheet to import.",
     "A?sib"

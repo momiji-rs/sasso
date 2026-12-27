@@ -20,6 +20,9 @@ const FILES = {
   "_sib.scss": ".sib{a:fs}",
   "_relsib.scss": '@use "sib";',
   "entry.scss": '@use "sib";',
+  "_amb.scss": ".amb{a:partial}",
+  "amb.scss": ".amb{a:plain}",
+  "lp/_amb.scss": ".amb{a:lp}",
   "lp/_lponly.scss": ".lponly{a:lp}",
   "lp/_lprel.scss": '@use "lpsib";',
   "lp/_lpsib.scss": ".lpsib{a:lp}",
@@ -107,6 +110,19 @@ const makeCases = ({ mk, ff }, B, ent, FS, LP) => ({
   entryFFnested:l=>['@use "relsib"; @use "~a" as a;',{url:new URL(ent),importer:ff('E',{},l),importers:[ff('F',{'~a':B+'lp/lprel'},l)]}],
   quietEntry:l=>['@use "b"; @use "~d" as d;',{url:new URL('virt:/d/a'),quietDeps:true,WARN:1,importer:mk('E',{'virt:/d/b':['virt:/d/b','.b{c:lighten(red,1%)}']},l),importers:[mk('A',{'~d':['wirt:d','.d{c:darken(red,1%)}']},l)]}],
   quietFs:l=>['@use "~d" as d;',{url:new URL(ent),quietDeps:true,WARN:1,importers:[mk('A',{'~d':['wirt:d','.d{c:darken(red,1%)}']},l)],loadPaths:[LP]}],
+  // The entry loading itself.
+  loopUse:l=>['@use "entry";',{url:new URL(ent)}],
+  loopImport:l=>['@import "entry";',{url:new URL(ent)}],
+  loopMixed:l=>['@import "relsib";',{url:new URL(B+'_sib.scss')}],
+  // Two files at one precedence tier: an error, whoever could answer next.
+  ambRel:l=>['@use "amb";',{url:new URL(ent),importers:[mk('A',{amb:['virt:amb','.u{a:b}']},l)],loadPaths:[LP]}],
+  ambImport:l=>['@import "amb";',{url:new URL(ent)}],
+  ambLP:l=>['@use "amb";',{loadPaths:[FS,LP]}],
+  ambFF:l=>['@use "~a" as a;',{importers:[ff('F',{'~a':B+'amb'},l),mk('A',{'~a':['virt:a','.u{a:b}']},l)]}],
+  ffNotFile:l=>['@use "~a" as a;',{importers:[ff('F',{'~a':'virt:a'},l)]}],
+  oneLetterScheme:l=>['@use "v:/d/a";',{importers:[mk('A',{'v:/d/a':['v:/d/a','@use "b";'],'v:/d/b':['v:/d/b','.b{c:d}']},l)]}],
+  entryImpNoUrl:l=>['@use "b";',{importer:mk('E',{b:['virt:b','.b{c:d}']},l),importers:[mk('A',{},l)]}],
+  entryImpNoUrlMap:l=>['@use "b"; @use "c";',{sourceMap:true,importer:mk('E',{b:['virt:b','.b{c:d}']},l),importers:[mk('A',{c:['virt:c','.c{c:d}']},l)]}],
   noUrl:l=>['@use "sib";',{importers:[mk('A',{},l)]}],
 });
 
