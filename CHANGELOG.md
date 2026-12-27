@@ -63,6 +63,11 @@ Conformance is tracked separately as a ratchet against the official
   does. The name is case-sensitive: `calc` no longer replaces `CALC(1 + 2)`.
   It may take any arguments, such as `calc(1, 2)` or `calc($x: 1)`.
   Plain CSS never calls a function that replaces a calculation.
+- `@use` of a URL with a scheme no longer needs an `as` clause:
+  `@use "pkg:foo"` has the namespace `foo` (#75). A query, a fragment and
+  percent escapes are read as URL syntax there. A URL with no path, such as
+  `pkg://theme`, has no default name, for `@use` and for `meta.inspect()` of a
+  module (#302).
 - After `@use "sass:math" as *`, a call such as `clamp(1, 1 + var(--x), 9)` is
   the module's function, with its errors, instead of the CSS calculation. A
   function registered with `Options::with_function` likewise replaces a
