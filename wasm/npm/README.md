@@ -5,9 +5,9 @@
 WebAssembly module: no wasm-bindgen, one small `.wasm` plus a hand-written
 loader, and it is all you need — nothing here requires a native build step. On
 macOS and Linux it additionally pulls a prebuilt **native addon**
-(`sasso-native-<platform>`) as an `optionalDependency`; the `sasso` command
-uses it when it is there, and importing the library reaches it through the
-`"sasso/native"` subpath. Both produce byte-identical output. It mirrors the
+(`sasso-native-<platform>`) as an `optionalDependency`; in Node, both the
+`sasso` command and `import "sasso"` use it when it is there and run on wasm
+when it is not. Both produce byte-identical output. It mirrors the
 **dart-sass *modern* JS API**, so it's a drop-in for the
 [`sass`](https://www.npmjs.com/package/sass) npm package in build tools.
 
@@ -111,6 +111,9 @@ compileString(`@use "virtual:colors" as c; .a { color: c.$brand; }`, {
 > unless a callback actually returns a `Promise`.
 
 ## Concurrent compiles (async APIs)
+
+This section is about the wasm engine. On the native addon each async compile
+runs on its own OS thread and the pool settings below do nothing.
 
 Since 0.8.0, concurrent `compileStringAsync` / `compileAsync` calls no longer
 queue behind one another: while one compile awaits an asynchronous importer,
@@ -263,9 +266,12 @@ the engine that is supposed to run; and for an addon refused over a version
 mismatch, which says so already and names the fix. `sasso --engine` answers
 whatever the flags say.
 
-Importing the library selects nothing: `"sasso"` is always the size-optimised
-wasm build and ignores `SASSO_ENGINE`, and the addon is the `"sasso/native"`
-subpath below.
+Importing the library uses the native addon in Node when the platform package
+is installed, falling back to the size-optimised wasm build when it is not;
+`SASSO_ENGINE=wasm|native` forces the choice. Non-Node runtimes and browser
+bundles resolve the wasm build through the package's export conditions. The
+addon is also always available explicitly as the `"sasso/native"` subpath
+below.
 
 An `<in>:<out>` pair may name **directories**: every `.scss`/`.sass`/`.css` file
 under `<in>` that is not a partial compiles to the matching path under `<out>`,
@@ -290,8 +296,10 @@ import { compileString, compileStringAsync } from "sasso/native";
 - **Zero extra install steps.** Prebuilt binaries ship as `optionalDependencies`
   (`sasso-native-<platform>`); npm fetches only the one matching your machine.
   Prebuilt platforms: macOS arm64/x64, Linux x64/arm64 (glibc).
-- On an unsupported platform the import throws a clear error — the wasm entries
-  (`sasso`, `sasso/speed`) work everywhere and remain the zero-surprise default.
+- On an unsupported platform this explicit `sasso/native` import throws a clear
+  error; the default `sasso` entry in Node probes for the addon and falls back
+  to the wasm build when it is absent, and `sasso/speed` (plus browser bundles)
+  remains wasm.
 - `configure()` is accepted but a no-op here (`asyncInstances`/`arenaMiB` are
   wasm-engine knobs); a repo checkout can also point `SASSO_NATIVE_BINARY` at a
   locally built binary.
@@ -303,13 +311,14 @@ import { compileString, compileStringAsync } from "sasso/native";
 
 ## Two builds: size vs speed
 
-The default import is the **size-optimized** build (~350 KB gzip sync + ~580 KB
-gzip async module). For ~2× compile throughput on larger modules, import the
-**speed-optimized** build instead — same API, same output:
+The wasm fallback for `sasso` is the **size-optimized** build (~350 KB gzip sync
++ ~580 KB gzip async module); in Node with a prebuilt addon, `sasso` uses the
+native addon instead (see above). For ~2× compile throughput over the wasm
+builds, import the **speed-optimized** build — same API, same output:
 
 ```js
-import { compileString } from "sasso";        // default: smallest modules
-import { compileString } from "sasso/speed";  // ~2x faster, larger modules
+import { compileString } from "sasso";        // Node: native addon when present; else smallest wasm
+import { compileString } from "sasso/speed";  // ~2x faster wasm (larger modules)
 ```
 
 Since 0.8.0 the speed entry's **async** APIs also run a speed-optimized

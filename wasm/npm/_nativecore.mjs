@@ -1,8 +1,9 @@
 // The native engine's core: loading and checking the addon, the option
-// mapping, and the result and error shapes. `native.mjs` builds the public
-// API on top of it (importers, custom functions, the Value classes), and the
-// CLI imports it ALONE: a command line has no importers and no functions, so
-// it has no use for `_importer.mjs`, `_value.mjs` or the wasm loader, and
+// mapping, and the result and error shapes. `_nativeapi.mjs` builds the public
+// API on top of it (importers, custom functions, the Value classes) for both
+// `native.mjs` and the default Node entry `sasso.node.mjs`, and the CLI
+// imports this module ALONE: a command line has no importers and no functions,
+// so it has no use for `_importer.mjs`, `_value.mjs` or the wasm loader, and
 // loading them was most of the 11.7 ms the CLI spent choosing its engine
 // before a one-entry compile (measured 2026-10-02, Linux/x86_64; #272).
 
@@ -77,11 +78,39 @@ function loadNativeBinding() {
   );
 }
 
-const { binding: native, version: addonVersion, pkg: addonPkg } = loadNativeBinding();
-// Before anything uses it: a mismatched addon compiles happily and drops the
-// options it does not recognise, so the failure has to happen here or not at
-// all. See _addon.mjs and #114.
-assertAddonVersion(ownVersion(), addonVersion, addonPkg);
+/** The addon and its version, `null` until `loadNative` succeeds. */
+export let native = null;
+export let addonVersion = null;
+/** The CLI's whole-batch compile; `undefined` on an addon without it. */
+export let _cliBatch;
+
+let loadError;
+
+/**
+ * Load the addon, once. Returns `null`, or the error that kept it from loading.
+ *
+ * Returned rather than thrown because the default Node entry falls back to wasm
+ * on it; the CLI and `sasso/native` throw it. A call rather than an effect of
+ * importing this module because `SASSO_ENGINE=wasm` has to mean that no native
+ * code runs, which is what someone with an addon that crashes sets it for.
+ */
+export function loadNative() {
+  if (loadError !== undefined) return loadError;
+  try {
+    const loaded = loadNativeBinding();
+    // Before anything uses it: a mismatched addon compiles happily and drops
+    // the options it does not recognise, so the failure has to happen here or
+    // not at all. See _addon.mjs and #114.
+    assertAddonVersion(ownVersion(), loaded.version, loaded.pkg);
+    native = loaded.binding;
+    addonVersion = loaded.version;
+    if (typeof native.compileBatch === "function") _cliBatch = compileBatch;
+    loadError = null;
+  } catch (e) {
+    loadError = e ?? new Error("sasso/native: loading the addon failed");
+  }
+  return loadError;
+}
 
 export function errMessage(e) {
   return e && e.message ? String(e.message) : String(e);
@@ -342,9 +371,7 @@ function compileBatch(entries, options, threads, stopOnError) {
     },
   };
 }
-export const _cliBatch = typeof native.compileBatch === "function" ? compileBatch : undefined;
 
-export { native, addonVersion };
 export { Exception, Logger } from "./_exception.mjs";
 
 // The bridge of a compile with no importers and no functions, the CLI's: the

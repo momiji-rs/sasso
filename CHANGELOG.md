@@ -28,6 +28,12 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Changed
 
+- In Node, `import "sasso"` and `require("sasso")` now use the native addon
+  when the platform package is installed, and fall back to the size-optimized
+  wasm build when it is not. They used to be wasm everywhere.
+  `SASSO_ENGINE=wasm|native` forces the engine for this entry too. An addon of
+  another version is refused with a warning. `sasso/native` still throws when
+  there is no addon, and `sasso/speed` is still wasm.
 - Target Dart Sass 1.109.0 and sass-spec `bcf90e2b`. The expanded suite
   passes all 14,505 attempted cases and compressed passes 14,503.
   Identifier escapes, keyword arguments, number units, selector escapes

@@ -430,6 +430,9 @@ for (const [name, mod] of [["size", size], ["speed", speed]]) {
   // (a drifted pair ships prebuilds the loader can never resolve).
   assert.ok(pkg.exports["./native"] && pkg.exports["./native"].import === "./native.mjs", "exports map has ./native");
   assert.ok(shipped.has("native.mjs") && shipped.has("native.d.ts"), "files array ships the native wrapper + types");
+  assert.equal(pkg.exports["."].node, "./sasso.node.mjs", "exports map routes Node's default entry to sasso.node.mjs");
+  assert.ok(shipped.has("sasso.node.mjs"), "files array ships the default Node entry");
+  assert.ok(shipped.has("_nativeapi.mjs"), "files array ships the shared native API factory");
   const genSrc = readFileSync(new URL("../napi/make-platform-package.mjs", import.meta.url), "utf8");
   // Against the loader's actual table rather than a substring of whichever
   // file happens to hold it — the list moved to _addon.mjs when the tests
@@ -448,6 +451,94 @@ for (const [name, mod] of [["size", size], ["speed", speed]]) {
     assert.ok(genSrc.includes(`"${target}"`), `make-platform-package.mjs stages ${target}`);
   }
   console.log("ok: packaging — wasm binaries + speed wiring + sasso/native subpath and platform-target consistency");
+}
+
+// === Default Node entry: native when present, wasm otherwise ===
+//
+// The "." export has a "node" condition so Node resolves the native addon
+// when the install has one without making browser bundles import Node
+// builtins. The probe and fallback are synchronous (no top-level await) so
+// require("sasso") keeps working. Tested through child processes because
+// constructing either API sets the process-global Value engine.
+{
+  const pkgDir = fileURLToPath(new URL("./npm", import.meta.url));
+  const nodeEntry = new URL("./npm/sasso.node.mjs", import.meta.url).href;
+  const baseEnv = { ...process.env };
+  delete baseEnv.SASSO_ENGINE;
+  delete baseEnv.SASSO_NATIVE_BINARY;
+  const run = (code, env = {}) =>
+    spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+      encoding: "utf8",
+      env: { ...baseEnv, ...env },
+      timeout: 60000,
+    });
+  const compileWith = (env) =>
+    run(
+      `const m = await import(${JSON.stringify(nodeEntry)}); console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`,
+      env,
+    );
+  const parse = (r, label) => {
+    assert.equal(r.status, 0, `${label} (stderr: ${r.stderr})`);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1));
+  };
+  const nativeAvailable =
+    spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("./npm/native.mjs", import.meta.url).href)});`], {
+      encoding: "utf8",
+      env: baseEnv,
+      timeout: 60000,
+    }).status === 0;
+  const expected = size.compileString(".a { b: 1 + 1 }").css;
+
+  const natural = parse(compileWith({}), "default node entry compiles");
+  assert.equal(natural.css, expected, "default node entry produces wasm-identical CSS");
+  if (nativeAvailable) {
+    assert.match(natural.info, /\(sasso-native /, "default node entry uses the native addon when it loads");
+  } else {
+    assert.equal(natural.info, size.info, "default node entry falls back to wasm when no addon is present");
+  }
+
+  const blind = join(root, "no-such-addon.node");
+  const fellBack = parse(compileWith({ SASSO_NATIVE_BINARY: blind }), "default node entry falls back when the addon is unloadable");
+  assert.equal(fellBack.info, size.info, "fallback entry reports the wasm engine");
+  assert.equal(fellBack.css, expected, "fallback entry compiles identically");
+
+  const forcedWasm = parse(compileWith({ SASSO_ENGINE: "wasm" }), "SASSO_ENGINE=wasm forces wasm");
+  assert.equal(forcedWasm.info, size.info, "SASSO_ENGINE=wasm reports the wasm engine");
+  // … and runs no native code: a "binding" that would leave a trace is not loaded.
+  const trap = join(root, "trap.cjs");
+  writeFileSync(trap, 'console.log("ADDON LOADED"); module.exports = {};\n');
+  const untouched = compileWith({ SASSO_ENGINE: "wasm", SASSO_NATIVE_BINARY: trap });
+  assert.doesNotMatch(untouched.stdout, /ADDON LOADED/, "SASSO_ENGINE=wasm never loads the addon");
+  assert.match(compileWith({ SASSO_NATIVE_BINARY: trap }).stdout, /ADDON LOADED/, "… and the trap does fire without it");
+
+  const demanded = compileWith({ SASSO_ENGINE: "native", SASSO_NATIVE_BINARY: blind });
+  assert.notEqual(demanded.status, 0, "SASSO_ENGINE=native with no addon fails loudly");
+  assert.match(demanded.stderr, /no native binding|Cannot find module/, "… naming the missing binding");
+
+  // Package exports: the "node" condition reaches this entry through the
+  // package root, for both ESM import and CJS require (require(esm) is
+  // available from Node 22.12; older Node could never require this ESM-only
+  // package, so the import leg is the only one asserted there).
+  const pkgDirTmp = join(root, "node-entry-pkg");
+  mkdirSync(join(pkgDirTmp, "node_modules"), { recursive: true });
+  symlinkSync(pkgDir, join(pkgDirTmp, "node_modules", "sasso"), process.platform === "win32" ? "junction" : "dir");
+  const viaImport = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import * as m from "sasso"; console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`],
+    { cwd: pkgDirTmp, encoding: "utf8", env: baseEnv, timeout: 60000 },
+  );
+  assert.deepEqual(parse(viaImport, "package root import resolves the node entry"), natural, "package root import matches the node entry");
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major > 22 || (major === 22 && minor >= 12)) {
+    const viaRequire = spawnSync(
+      process.execPath,
+      ["-e", `const m = require("sasso"); console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`],
+      { cwd: pkgDirTmp, encoding: "utf8", env: baseEnv, timeout: 60000 },
+    );
+    assert.deepEqual(parse(viaRequire, "package root require resolves the node entry"), natural, "package root require matches the node entry");
+  }
+
+  console.log("ok: default node entry — native when available, wasm fallback, SASSO_ENGINE, import/require exports");
 }
 
 // === Phase 3: CLI (bin) smoke test ===
@@ -1130,6 +1221,18 @@ console.log("ok: cli — version/help/stdin/style/file @use/load-path/errors + e
       2,
       "addon: … and not doubled by the fallback warning",
     );
+
+    // The default Node entry makes the same choice as the CLI: wasm, and a
+    // warning that names the package to fix.
+    const nodeUrl = new URL("./npm/sasso.node.mjs", import.meta.url).href;
+    const viaEntry = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(nodeUrl)}); console.log(m.info)`],
+      { encoding: "utf8", env: withPath() },
+    );
+    assert.equal(viaEntry.status, 0, `addon: the default entry survives a skewed addon (${viaEntry.stderr})`);
+    assert.equal(viaEntry.stdout.trim(), size.info, "addon: … on the wasm engine");
+    assert.match(viaEntry.stderr, /SASSO_ADDON_VERSION_MISMATCH.*sasso-native-/, "addon: … and warns about it");
 
     // And `--engine` calls it a refusal rather than an unexplained miss, which
     // is the difference between "reinstall" and "unpin the platform package".
