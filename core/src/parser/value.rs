@@ -1865,7 +1865,9 @@ impl Parser {
                 Err(_) => self.sc.reset(mark),
             }
         }
-        let args = if crate::eval::is_supports_calc_function(&name) {
+        // The two differ only under Dart Sass 2.x rules, and asking which one
+        // applies allocates, so 1.x does not ask.
+        let args = if self.slash_lists && crate::eval::is_supports_calc_function(&name) {
             self.parse_args_in_place(false)
         } else {
             self.parse_args_after_paren()
