@@ -41,6 +41,10 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Fixed
 
+- An `@import` loop is detected by the file, not by the text of the import. Two
+  different files imported under the same name (`a` and, from `sub/_b.scss`,
+  `sub/_a.scss` as `a`) were rejected as a loop, and a real loop was reported
+  one load late. The error now points at the rule.
 - Two files that match one import equally well, such as `_x.scss` and `x.scss`,
   are dart-sass's error `It's not clear which file to import.` with the files
   listed. It used to be reported as a missing stylesheet.

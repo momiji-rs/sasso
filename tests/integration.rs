@@ -6346,3 +6346,51 @@ fn an_ambiguous_import_names_the_candidates() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A loop is a FILE loading itself: another file imported under the same name
+/// is not one, and another spelling of the same file is (dart-sass 1.109.0,
+/// 2026-12-27).
+#[test]
+fn an_import_loop_is_about_the_file_not_its_name() {
+    let dir = std::env::temp_dir().join(format!("sasso_import_loop_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    for (f, text) in [
+        ("_a.scss", "@import \"sub/b\"; .a {x: y}"),
+        ("sub/_b.scss", "@import \"a\"; .b {x: y}"),
+        ("sub/_a.scss", ".sub-a {x: y}"),
+        ("_p.scss", "@import \"./sub/../p\";"),
+        ("entry.scss", ""),
+    ] {
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    let entry = dir.join("entry.scss").to_string_lossy().into_owned();
+    let importer = sasso::FsImporter::new(Vec::new());
+    let options = Options::default().with_importer(&importer).with_url(&entry);
+    assert_eq!(
+        compile("@import \"a\";", &options).unwrap(),
+        ".sub-a {\n  x: y;\n}\n\n.b {\n  x: y;\n}\n\n.a {\n  x: y;\n}"
+    );
+    for (src, message, at) in [
+        (
+            "@import \"p\";",
+            "This file is already being loaded.",
+            "_p.scss 1:9",
+        ),
+        (
+            "@import \"entry\";",
+            "This file is already being loaded.",
+            "entry.scss 1:9",
+        ),
+        (
+            "@use \"entry\";",
+            "Module loop: this module is already being loaded.",
+            "entry.scss 1:1",
+        ),
+    ] {
+        let e = compile(src, &options).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("Error: {message}\n")), "{e}");
+        let first_frame = e.lines().find(|l| l.contains(".scss ")).unwrap();
+        assert!(first_frame.contains(at), "{e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
