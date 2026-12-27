@@ -7964,25 +7964,49 @@ fn is_keyframes_name(name: &str) -> bool {
     lower == "keyframes" || lower.ends_with("-keyframes")
 }
 
-/// Derive the default namespace for `@use "<url>"`: the final path component,
-/// with any leading `_` removed and everything from the first `.` (i.e. all
-/// extensions) discarded. dart-sass rejects a result that is not a valid Sass
-/// identifier.
-fn default_namespace(url: &str, pos: Pos) -> Result<String, Error> {
-    let last = url.rsplit('/').next().unwrap_or(url);
-    let last = last.strip_prefix('_').unwrap_or(last);
-    // Strip every extension: the namespace is the basename up to its first dot.
-    let stem = match last.split_once('.') {
-        Some((before, _)) => before,
-        None => last,
+/// The scheme of `url` and what follows its colon (RFC 3986), `None` for a
+/// relative reference.
+fn split_scheme(url: &str) -> Option<(&str, &str)> {
+    url.split_once(':').filter(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+/// A path segment's name: without a leading `_` and everything from the first
+/// `.` (i.e. all extensions).
+fn segment_stem(segment: &str) -> &str {
+    let name = segment.strip_prefix('_').unwrap_or(segment);
+    name.split('.').next().unwrap_or(name)
+}
+
+/// dart's `defaultNamespace(url)`: the stem of the URL's last decoded path
+/// segment. A scheme, an authority, a query and a fragment are no part of the
+/// path, so `pkg:foo` is `foo` and `pkg://foo` is empty. dart's `Uri` reads a
+/// `\` as `/`. (Measured against dart-sass 1.109.0 on 2026-12-27.)
+fn url_default_name(url: &str) -> String {
+    let rest = split_scheme(url).map_or(url, |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let path = match rest.strip_prefix("//") {
+        Some(after) => after.split_once('/').map_or("", |(_, path)| path),
+        None => rest,
     };
-    if !is_valid_namespace(stem) {
+    let segment = percent_decode(path.rsplit(['/', '\\']).next().unwrap_or(path));
+    segment_stem(&segment).to_string()
+}
+
+/// Derive the default namespace for `@use "<url>"`. dart-sass rejects a result
+/// that is not a valid Sass identifier.
+fn default_namespace(url: &str, pos: Pos) -> Result<String, Error> {
+    let stem = url_default_name(url);
+    if !is_valid_namespace(&stem) {
         return Err(Error::at(
             format!("The default namespace \"{stem}\" is not a valid Sass identifier."),
             pos,
         ));
     }
-    Ok(crate::parser::source_name(stem).into_owned())
+    Ok(crate::parser::source_name(&stem).into_owned())
 }
 
 /// The default namespace of a loaded module, from its canonical key, as
@@ -7998,25 +8022,18 @@ fn module_default_name(key: &str) -> Option<String> {
     let windows_path =
         (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
             || key.starts_with("\\\\");
-    let scheme = !windows_path
-        && key.split_once(':').is_some_and(|(s, _)| {
-            s.starts_with(|c: char| c.is_ascii_alphabetic())
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        });
-    let segment = if scheme {
-        let path = key.split_once(':').map_or(key, |(_, rest)| rest);
-        let path = path.split(['?', '#']).next().unwrap_or(path);
-        percent_decode(path.rsplit('/').next().unwrap_or(path))
-    } else if windows_path {
-        key.rsplit(['/', '\\']).next().unwrap_or(key).to_string()
+    let name = if !windows_path && split_scheme(key).is_some() {
+        url_default_name(key)
     } else {
         // A `\` is an ordinary file-name character outside Windows.
-        key.rsplit('/').next().unwrap_or(key).to_string()
+        let segment = if windows_path {
+            key.rsplit(['/', '\\']).next()
+        } else {
+            key.rsplit('/').next()
+        };
+        segment_stem(segment.unwrap_or(key)).to_string()
     };
-    let name = segment.strip_prefix('_').unwrap_or(&segment);
-    let name = name.split('.').next().unwrap_or(name);
-    is_valid_namespace(name).then(|| name.to_string())
+    is_valid_namespace(&name).then_some(name)
 }
 
 /// `%XX` escapes decoded, as a URL path segment is read; anything that does
@@ -10674,6 +10691,11 @@ mod module_default_name_tests {
             // A one-letter scheme is not a drive.
             ("x:theme.scss", Some("theme")),
             ("c:/project/_other.scss", Some("other")),
+            // An authority is no path segment (#302).
+            ("pkg://theme", None),
+            ("https://theme", None),
+            ("https://theme/", None),
+            ("https://theme/a", Some("a")),
             // `-` and `-1` are no identifiers; `-a` and `--b` are.
             ("/src/_-1.scss", None),
             ("/src/_-.scss", None),

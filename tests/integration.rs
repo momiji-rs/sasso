@@ -6312,3 +6312,76 @@ fn an_escaped_hyphen_names_the_same_member() {
         "@xy\\-\\31 zq\\@-1w {\n  a: b;\n}\n"
     );
 }
+
+/// `@use` without `as` names the namespace after the URL's last path segment,
+/// whatever its scheme (#75). Captured from dart-sass 1.109.0's JS API,
+/// 2026-12-27.
+#[test]
+fn use_derives_the_namespace_from_any_url() {
+    struct Any;
+    impl Importer for Any {
+        fn canonicalize(
+            &self,
+            _: &str,
+            _: &CanonicalizeContext<'_>,
+        ) -> Result<Option<CanonicalUrl>, ImporterError> {
+            Ok(Some(CanonicalUrl::new("z:/q".to_string())))
+        }
+        fn load(&self, _: &CanonicalUrl) -> Result<Option<ImporterResult>, ImporterError> {
+            Ok(Some(ImporterResult {
+                contents: "$v: 1".to_string(),
+                syntax: Syntax::Scss,
+                source_map_url: None,
+            }))
+        }
+    }
+    let run = |src: &str| compile(src, &Options::default().with_importer(&Any)).map_err(|e| e.to_string());
+    for (url, ns) in [
+        ("virt:a", "a"),
+        ("VIRT:a", "a"),
+        ("pkg:foo", "foo"),
+        ("pkg:foo/bar", "bar"),
+        ("pkg:@s/foo", "foo"),
+        ("virt:some/dir/theme.scss", "theme"),
+        ("x:theme.scss", "theme"),
+        ("virt:_a", "a"),
+        ("virt:a.b.c", "a"),
+        ("virt:a_b", "a_b"),
+        ("virt:-a", "-a"),
+        ("virt:a?x/y", "a"),
+        ("virt:a#f", "a"),
+        ("virt:a%62", "ab"),
+        ("https://h/theme", "theme"),
+        ("a?b", "a"),
+        ("dir/a?x=/z", "a"),
+        ("a%62", "ab"),
+        (r"a\\b", "b"),
+    ] {
+        assert_eq!(
+            run(&format!("@use \"{url}\"; x {{y: {ns}.$v}}")).as_deref(),
+            Ok("x {\n  y: 1;\n}"),
+            "{url}"
+        );
+        assert!(run(&format!("@forward \"{url}\";")).is_ok(), "@forward {url}");
+    }
+    for (url, ns) in [
+        ("virt:123", "123"),
+        ("virt:a%20b", "a b"),
+        ("virt:a%2Fb", "a/b"),
+        ("a:b:c", "b:c"),
+        ("virt:", ""),
+        ("virt:a/", ""),
+        ("virt://theme", ""),
+        ("https://theme", ""),
+    ] {
+        let e = run(&format!("@use \"{url}\";")).unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "The default namespace \"{ns}\" is not a valid Sass identifier."
+            )),
+            "{url}: {e}"
+        );
+        // Only `@use` needs a name.
+        assert!(run(&format!("@forward \"{url}\";")).is_ok(), "@forward {url}");
+    }
+}
