@@ -4430,10 +4430,12 @@ impl<'a> Evaluator<'a> {
                                         containing_url: Some(&self.current_canonical),
                                     };
                                     match imp.canonicalize(path, &ctx) {
-                                        Err(e) => return Err(Error::unpositioned(e.message)),
+                                        Err(e) => return Err(Error::at(e.message, *pos).with_length(*length)),
                                         Ok(None) => None,
                                         Ok(Some(canon)) => match imp.load(&canon) {
-                                            Err(e) => return Err(Error::unpositioned(e.message)),
+                                            Err(e) => {
+                                                return Err(Error::at(e.message, *pos).with_length(*length))
+                                            }
                                             Ok(None) => None,
                                             Ok(Some(res)) => Some((
                                                 canon.as_str().to_string(),
