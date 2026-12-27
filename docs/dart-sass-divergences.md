@@ -21,6 +21,7 @@ from the earlier pin.
 | `meta.variable-exists("_\\31 ")` with `$_1` defined (npm CLI, 2026-12-26) | Dart Sass 1.109.0 returns false for this non-canonical spelling. Sasso returns true. |
 | `a { b: r\65 d }` (npm CLI, 2026-12-26) | Dart Sass 1.109.0 keeps the escaped identifier. Sasso reads it as the color and writes `red`. |
 | `compileString` with `importer` but no `url` (JS API, 2026-12-27; dart's types forbid it) | Dart Sass 1.109.0 offers the entry's relative urls to `importer` as written. Sasso ignores `importer` without a `url`. The rest of the importer order matches: `wasm/importer_order.mjs`. |
+| A load loop that comes back to a file other than the entry (npm CLI, 2026-12-27) | Dart Sass 1.109.0 labels two spans, `new load` and `original load`. Sasso shows the new load only. For a loop through `meta.load-css`, Dart Sass also names the file (`Module loop: t8.scss is already being loaded.`) where sasso says `this module`. |
 | Five pinned framework entry points | All five expanded outputs matched. Bootstrap's compressed comment indentation and both external maps still differ. See [the framework comparison](dart-sass-2.md). |
 
 ## Earlier measurements
