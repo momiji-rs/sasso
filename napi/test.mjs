@@ -24,6 +24,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 
 import * as napi from "./npm/index.mjs";
 import * as wasm from "../wasm/npm/sasso.mjs";
+import { checkImporterOrder } from "../wasm/importer_order.mjs";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -141,7 +142,7 @@ writeFileSync(join(root, "fi.scss"), "$s: 10px;\n");
   assert.ok(rs.loadedUrls.every((u) => u.protocol === "file:"), "fs loadedUrls are file: URLs");
 }
 
-// (b) user importer precedence over fs + containing URL delivery.
+// (b) user importers after the containing file's own directory + containing URL delivery.
 {
   const seen = [];
   const imp = {
@@ -153,12 +154,19 @@ writeFileSync(join(root, "fi.scss"), "$s: 10px;\n");
   };
   const r = await napi.compileAsync(join(root, "entry.scss"), { importers: [imp] });
   assert.ok(r.css.includes(".top"), "compile succeeds with a missing-everything importer in front");
-  assert.ok(seen.some(([u]) => u === "sub/inner"), "user importer consulted BEFORE native fs");
+  assert.deepEqual(seen, [], "a file's own siblings on disk never reach a user importer (as in dart-sass)");
+  await assert.rejects(
+    napi.compileStringAsync('@use "nowhere";', { url: pathToFileURL(join(root, "entry.scss")), importers: [imp] }),
+  );
+  assert.deepEqual(seen.map(([u]) => u), ["nowhere"], "a relative url that misses on disk does");
   assert.ok(seen.every(([, p]) => p === null || p === "file:"), "containing urls arrive as file: URLs");
   const r2 = await napi.compileStringAsync('@use "virtual";', { importers: [imp] });
   assert.ok(r2.css.includes(".v"), "user importer hit resolves");
   assert.deepEqual(r2.loadedUrls.map((u) => u.href), ["custom:v"], "user canonical in loadedUrls");
 }
+
+// (b2) The whole order, against dart-sass's.
+await checkImporterOrder("native", napi);
 
 // (c) FileImporter (findFileUrl) sync + async.
 {

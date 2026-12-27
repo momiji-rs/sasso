@@ -6,7 +6,7 @@
 
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isThenable, normalizeImporter } from "./_importer.mjs";
+import { isThenable, makeWalk, normalizeImporter } from "./_importer.mjs";
 import { syntaxCode } from "./_syntax.mjs";
 import { deserializeArgs, serializeValue, setEngine } from "./_value.mjs";
 import {
@@ -50,40 +50,35 @@ function containingHref(s) {
  * settle synchronously (`normalizeImporter(imp, false)` already throws on a
  * Promise, same contract as the wasm sync path).
  */
-function makeBridge(options, asyncMode) {
+function makeBridge(options, asyncMode, entryHref = null) {
   const resolvers = (options.importers || []).map((i) => normalizeImporter(i, asyncMode));
   const byCanonical = new Map();
   const callbacks = options.functions ? Object.values(options.functions) : [];
   const logger = options.logger ?? null;
 
-  // Maybe-async walk over USER resolvers only (fs is native; the native chain
-  // consults us first, mirroring the wasm chain's user-then-fs precedence).
-  const walk = (i, url, fromImport, containing) => {
-    for (; i < resolvers.length; i++) {
-      const r = resolvers[i];
-      const canon = r.canonicalize(url, fromImport, containing);
-      if (isThenable(canon)) {
-        return canon.then((c) => {
-          if (c != null) {
-            byCanonical.set(c, r);
-            return c;
-          }
-          return walk(i + 1, url, fromImport, containing);
-        });
-      }
-      if (canon != null) {
-        byCanonical.set(canon, r);
-        return canon;
-      }
-    }
-    return null;
-  };
+  // USER resolvers only: the native side does the filesystem's part of
+  // `makeWalk`'s order around this call, and says (`owned`) whether a user
+  // importer loaded the containing file.
+  const walk = makeWalk(
+    resolvers,
+    (containing, owned) => (owned ? (byCanonical.get(containing) ?? null) : null),
+    (canon, r) => byCanonical.set(canon, r),
+  );
+  const entryImporter = options.importer && entryHref ? normalizeImporter(options.importer, asyncMode) : null;
+  if (entryImporter) byCanonical.set(entryHref, entryImporter);
 
   // kind handlers produce a settled-or-thenable [rc, syntax, s1, s2, buf].
   const handlers = {
     0: (a, b, c) => {
-      const v = walk(0, a, c !== 0, containingHref(b));
-      return mapMaybe(v, (canon) => (canon == null ? [0, 0, null, null, null] : [1, 0, String(canon), null, null]));
+      // `c`: bit 0 = from `@import`, bit 1 = `b` is a user importer's canonical.
+      const owned = (c & 2) !== 0;
+      const v = walk(a, (c & 1) !== 0, owned ? b : containingHref(b), owned);
+      return mapMaybe(v, (canon) => {
+        if (canon == null) return [0, 0, null, null, null];
+        // The second slot tells the native side the entry's own importer
+        // answered, which does not by itself make a file a dependency.
+        return [1, byCanonical.get(canon) === entryImporter ? 1 : 0, String(canon), null, null];
+      });
     },
     1: (a) => {
       const r = byCanonical.get(a);
@@ -169,13 +164,20 @@ const sliceReply = (r) => [r[0], r[1], r[2] ?? null, r[3] ?? null, r[4] ?? null]
 
 // --------------------------------------------------------- dart-sass modern API
 
+/** A string compile's config: the only kind that can have an `importer`. */
+function stringCfg(options, urlForCore) {
+  const cfg = buildCfg(options, syntaxCode(options.syntax), urlForCore);
+  if (options.importer && urlForCore) cfg.hasUserImporters = cfg.entryImporter = true;
+  return cfg;
+}
+
 function compileString(source, options = {}) {
   if (typeof source !== "string") {
     throw new TypeError("compileString(source): source must be a string");
   }
   const { origHref, urlForCore } = entryUrls(options.url);
-  const cfg = buildCfg(options, syntaxCode(options.syntax), urlForCore);
-  const bridge = makeBridge(options, false);
+  const cfg = stringCfg(options, urlForCore);
+  const bridge = makeBridge(options, false, urlForCore);
   let nat;
   try {
     nat = native.compileStringSync(source, cfg, bridge);
@@ -190,8 +192,8 @@ function compileStringAsync(source, options = {}) {
     return Promise.reject(new TypeError("compileStringAsync(source): source must be a string"));
   }
   const { origHref, urlForCore } = entryUrls(options.url);
-  const cfg = buildCfg(options, syntaxCode(options.syntax), urlForCore);
-  const bridge = makeBridge(options, true);
+  const cfg = stringCfg(options, urlForCore);
+  const bridge = makeBridge(options, true, urlForCore);
   return native.compileStringAsync(source, cfg, bridge).then(
     (nat) => makeResult(nat, origHref),
     (e) => {

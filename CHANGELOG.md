@@ -47,6 +47,17 @@ Conformance is tracked separately as a ratchet against the official
 
 ### Fixed
 
+- The npm package asks importers in dart-sass's order. A relative URL goes
+  first to whatever loaded the file it is written in, then to `importers`, then
+  to `loadPaths`. Before, `importers` always came first and the disk last, so
+  an importer could take over a file's own sibling, a file loaded by an
+  importer found siblings on disk that dart-sass reports as missing, and a
+  relative URL inside a virtual file reached its importer unresolved.
+  `containingUrl` is now absent for absolute URLs unless the importer declares
+  their scheme in `nonCanonicalScheme`, `findFileUrl` is no longer called for
+  `file:` URLs, and `loadPaths` accept absolute paths and `file:` URLs.
+- `compileString` and `compileStringAsync` honour the `importer` option, which
+  was ignored.
 - `rgb()`, `hsl()` and `hwb()` reject a slash-separated channels list that
   does not have exactly two elements, as Dart Sass 1.109.0 does.
   `rgb(list.slash(1, 2, 3))` used to compile to `rgb(1, 2, 3)`.

@@ -11,7 +11,12 @@ export interface Options {
   sourceMapIncludeSources?: boolean;
   /** Filesystem directories searched (in order) when resolving `@use`/`@import`. */
   loadPaths?: string[];
-  /** Custom importers, tried (in order) before the filesystem. **Synchronous only.** */
+  /**
+   * Custom importers. As in dart-sass, a relative url goes first to whatever
+   * loaded the file it is written in (the filesystem, for a file from disk),
+   * then to these in order, then to {@link loadPaths}. The callbacks may be
+   * async under the async compile APIs only.
+   */
   importers?: (Importer | FileImporter)[];
   /**
    * Host-defined Sass functions, keyed by signature (`"pow($base, $exponent)"`).
@@ -86,6 +91,12 @@ export interface StringOptions extends Options {
    * (or other-scheme) URL, as a string or `URL`.
    */
   url?: string | URL;
+  /**
+   * The importer that {@link url} came from: relative urls in `source` are
+   * resolved against `url` and go to it first. Without one, a `file:` url uses
+   * the filesystem. Needs `url`.
+   */
+  importer?: Importer | FileImporter;
   /** The syntax of `source`. Defaults to `"scss"`. */
   syntax?: "scss" | "indented" | "css";
 }

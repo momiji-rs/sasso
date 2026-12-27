@@ -15,6 +15,7 @@ import { join, delimiter } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as size from "./npm/sasso.mjs";
+import { checkImporterOrder } from "./importer_order.mjs";
 import * as speed from "./npm/sasso.speed.mjs";
 import { canonicalFsPath } from "./npm/_importer.mjs";
 
@@ -452,6 +453,10 @@ for (const [name, mod] of [["size", size], ["speed", speed]]) {
   }
   console.log("ok: packaging — wasm binaries + speed wiring + sasso/native subpath and platform-target consistency");
 }
+
+// === Importer order, against dart-sass's ===
+await checkImporterOrder("size", size);
+await checkImporterOrder("speed", speed);
 
 // === Default Node entry: native when present, wasm otherwise ===
 //

@@ -94,7 +94,7 @@ struct BridgeRequest {
 struct BridgeReply {
     /// 1 = hit, 0 = miss, -1 = error (message in `s1`)
     rc: i32,
-    /// load: syntax code 0/1/2
+    /// load: syntax code 0/1/2 · canonicalize: 1 = the entry's own importer
     syntax: u32,
     /// canonicalize: canonical href · load: contents · error: message
     s1: Option<String>,
@@ -236,6 +236,9 @@ pub struct CompileConfig {
     pub load_paths: Vec<String>,
     /// Whether any user importers exist (routes canonicalize through JS first).
     pub has_user_importers: bool,
+    /// Whether the entry has an importer of its own (dart's `importer` option):
+    /// relative urls in it go there instead of to the filesystem.
+    pub entry_importer: Option<bool>,
     /// Custom-function signatures, in registration order (`_value.mjs` bytes).
     pub function_signatures: Vec<String>,
     /// Whether warn events should cross the bridge (a logger or stderr routing
@@ -278,11 +281,15 @@ enum UserBridge<'a> {
     None,
 }
 
-/// The importer the core sees: user importers (via bridge) first, then the
-/// native fs importer — the same precedence as the wasm JS chain.
+/// The importer the core sees. dart-sass's order, which `makeWalk` in
+/// wasm/npm/_importer.mjs documents: the importer that loaded the containing
+/// file, then the user importers, then the load paths. The fs part of it runs
+/// here and the user part in JS.
 struct NapiChain<'a> {
     user: UserBridge<'a>,
     fs: FsImporter,
+    /// No load paths: only looks beside the containing file.
+    beside: FsImporter,
     /// Kept for the no-container case, where each path becomes its own
     /// synthetic base (see `canonicalize`).
     load_paths: Vec<String>,
@@ -291,21 +298,38 @@ struct NapiChain<'a> {
 }
 
 impl<'a> NapiChain<'a> {
-    fn new(user: UserBridge<'a>, load_paths: &[String]) -> Self {
+    fn new(user: UserBridge<'a>, cfg: &CompileConfig) -> Self {
+        let load_paths = &cfg.load_paths;
+        let mut owner = HashMap::new();
+        if let (true, Some(url)) = (cfg.entry_importer == Some(true), &cfg.url) {
+            owner.insert(url.clone(), Owner::User(url.clone()));
+        }
         NapiChain {
             user,
             fs: FsImporter::new(load_paths.iter().map(PathBuf::from).collect()),
+            beside: FsImporter::new(Vec::new()),
             load_paths: load_paths.to_vec(),
-            owner: RefCell::new(HashMap::new()),
+            owner: RefCell::new(owner),
             loaded: RefCell::new(Vec::new()),
         }
     }
 
+    /// The canonical of the containing file as the user importer that loaded
+    /// it returned it, or `None` when it came from disk (or is the entry).
+    fn user_owner(&self, ctx: &CanonicalizeContext<'_>) -> Option<String> {
+        match self.owner.borrow().get(ctx.containing_url?.as_str()) {
+            Some(Owner::User(href)) => Some(href.clone()),
+            _ => None,
+        }
+    }
+
+    /// The canonical a user importer answered with, and whether that was the
+    /// entry's own importer.
     fn user_canonicalize(
         &self,
         url: &str,
         ctx: &CanonicalizeContext<'_>,
-    ) -> SResult<Option<String>, ImporterError> {
+    ) -> SResult<Option<(String, bool)>, ImporterError> {
         // Only real containers cross the bridge: an absolute fs path or a URL
         // with a scheme. The evaluator's synthetic entry names ("stdin", or a
         // schemaless `url` option) must surface as `containingUrl: undefined`,
@@ -317,11 +341,18 @@ impl<'a> NapiChain<'a> {
         // missed it and a file reached through a UNC share crossed as "no
         // containing url" — every relative `@use` beside it then fell
         // through to the load paths.
-        let containing = ctx
-            .containing_url
-            .map(|c| c.as_str())
-            .filter(|s| is_absolute_path(s) || s.contains(':'))
-            .map(String::from);
+        //
+        // A file a user importer loaded is named by the canonical that importer
+        // returned, not by the path it may have been re-keyed to, and flagged:
+        // relative urls in it go to that importer first.
+        let owned = self.user_owner(ctx);
+        let flags = u32::from(ctx.from_import) | (u32::from(owned.is_some()) << 1);
+        let containing = owned.or_else(|| {
+            ctx.containing_url
+                .map(|c| c.as_str())
+                .filter(|s| is_absolute_path(s) || s.contains(':'))
+                .map(String::from)
+        });
         let reply = match &self.user {
             UserBridge::Tsfn(tsfn) => ask(
                 tsfn,
@@ -330,16 +361,16 @@ impl<'a> NapiChain<'a> {
                     kind: KIND_CANONICALIZE,
                     a: url.to_string(),
                     b: containing,
-                    c: u32::from(ctx.from_import),
+                    c: flags,
                     buf: None,
                 },
             ),
-            UserBridge::Sync(sb) => sb.call(KIND_CANONICALIZE, url, containing, ctx.from_import as u32, None),
+            UserBridge::Sync(sb) => sb.call(KIND_CANONICALIZE, url, containing, flags, None),
             UserBridge::None => return Ok(None),
         };
         match reply.rc {
             1 => match reply.s1 {
-                Some(c) => Ok(Some(c)),
+                Some(c) => Ok(Some((c, reply.syntax == 1))),
                 None => Err(ImporterError {
                     message: "sasso: importer's canonicalize() returned a non-string canonical".into(),
                 }),
@@ -417,6 +448,19 @@ fn is_absolute_path(s: &str) -> bool {
     std::path::Path::new(s).is_absolute()
 }
 
+/// Whether a url is absolute, i.e. carries a scheme (RFC 3986). A Windows drive
+/// is not one there. `hasUrlScheme` in wasm/npm/_importer.mjs is the same rule.
+fn has_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !(cfg!(windows) && is_absolute_path(url))
+}
+
 /// A containing canonical usable as an fs base: an absolute path as-is, or a
 /// `file:` URL decoded to one. Everything else (custom schemes, synthetic
 /// entry names like "stdin") has no fs base.
@@ -441,34 +485,68 @@ impl Importer for NapiChain<'_> {
         url: &str,
         ctx: &CanonicalizeContext<'_>,
     ) -> SResult<Option<CanonicalUrl>, ImporterError> {
-        // 1. User importers (JS side walks its own chain in order). A user
+        let absolute = has_scheme(url);
+        // The directory a relative url may be looked up in: the containing
+        // file's, unless a user importer loaded it — then only that importer
+        // can say what is beside it.
+        let fs_base = match ctx.containing_url {
+            Some(c) if !absolute && self.user_owner(ctx).is_none() => containing_fs_path(c.as_str()),
+            _ => None,
+        }
+        .map(CanonicalUrl::new);
+        // 1. A file from disk finds its siblings before any user importer is
+        //    asked. (Without user importers step 3 does the same lookup.)
+        if let (Some(base), false) = (&fs_base, matches!(self.user, UserBridge::None)) {
+            let fs_ctx = CanonicalizeContext {
+                from_import: ctx.from_import,
+                containing_url: Some(base),
+            };
+            if let Some(canon) = self.beside.canonicalize(url, &fs_ctx)? {
+                let deps = self.fs.dependencies();
+                if deps.is_dependency(base.as_str()) {
+                    deps.mark(canon.as_str());
+                }
+                self.owner
+                    .borrow_mut()
+                    .insert(canon.as_str().to_string(), Owner::Fs);
+                return Ok(Some(canon));
+            }
+        }
+        // 2. User importers (JS side walks its own chain in order). A user
         //    canonical that is a file: URL is keyed by its PATH form so the
         //    module cache unifies it with fs-canonicalized loads of the same
         //    file (the wasm chain gets this for free — everything there is a
         //    file: href); the ownership map remembers the original href so
         //    `load` still routes to the user importer that claimed it.
-        if let Some(canon) = self.user_canonicalize(url, ctx)? {
+        if let Some((canon, by_entry_importer)) = self.user_canonicalize(url, ctx)? {
             let key = file_url_to_path(&canon).unwrap_or_else(|| canon.clone());
             self.owner.borrow_mut().insert(key.clone(), Owner::User(canon));
             // A user importer's stylesheet is a dependency for `quietDeps`, as
             // in dart (measured against dart-sass 1.104.1's JS API on
             // 2026-09-17). The fs importer keeps the record for the whole
-            // chain, so what this file then loads relatively counts too.
-            self.fs.dependencies().mark(&key);
+            // chain, so what this file then loads relatively counts too. What
+            // the entry's own importer loads is not one, unless a dependency
+            // asked for it.
+            let deps = self.fs.dependencies();
+            if !by_entry_importer || ctx.containing_url.is_some_and(|c| deps.is_dependency(c.as_str())) {
+                deps.mark(&key);
+            }
             return Ok(Some(CanonicalUrl::new(key)));
         }
-        // 2. Native fs. The core FsImporter unconditionally searches the
+        // 3. Native fs. The core FsImporter unconditionally searches the
         //    containing dir (or CWD!) first, so gate it: with a real fs base
         //    (absolute path or file: URL container) use it directly; without
         //    one, search ONLY the load paths — the wasm JS chain never falls
-        //    back to the CWD, and neither may we.
-        let canon = match ctx
-            .containing_url
-            .map(|c| c.as_str())
-            .and_then(containing_fs_path)
-        {
-            Some(base) => {
-                let containing = CanonicalUrl::new(base);
+        //    back to the CWD, and neither may we. A load path also answers an
+        //    absolute `file:` URL, and no other scheme.
+        let file_path = file_url_to_path(url);
+        let url = match &file_path {
+            Some(p) => p.as_str(),
+            None if absolute => return Ok(None),
+            None => url,
+        };
+        let canon = match fs_base {
+            Some(containing) => {
                 let fs_ctx = CanonicalizeContext {
                     from_import: ctx.from_import,
                     containing_url: Some(&containing),
@@ -782,7 +860,7 @@ pub fn compile_string_async(
             } else {
                 UserBridge::None
             };
-            let chain = NapiChain::new(user, &cfg.load_paths);
+            let chain = NapiChain::new(user, &cfg);
             let warn = if cfg.want_warn {
                 Some(make_warn_tsfn(tsfn.clone()))
             } else {
@@ -1026,7 +1104,7 @@ fn batch_one(index: usize, job: &BatchJob) -> BatchDone {
             warnings: Vec::new(),
         };
     };
-    let chain = NapiChain::new(UserBridge::None, &job.cfg.load_paths);
+    let chain = NapiChain::new(UserBridge::None, &job.cfg);
     let warnings: Rc<RefCell<Vec<String>>> = Rc::default();
     let warn = job.cfg.want_warn.then(|| {
         let sink = warnings.clone();
@@ -1223,7 +1301,7 @@ pub fn compile_string_sync(
         (Some(s), true) => UserBridge::Sync(s),
         _ => UserBridge::None,
     };
-    let chain = NapiChain::new(user, &cfg.load_paths);
+    let chain = NapiChain::new(user, &cfg);
     // Rc<dyn Fn> demands 'static, but warn/function callbacks must re-enter
     // the LIVE SyncBridge (borrowing env) DURING the compile. Bridge access
     // therefore goes through a thread-local erased pointer that is set

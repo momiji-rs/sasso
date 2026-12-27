@@ -111,7 +111,8 @@ function resolveInBase(base, path, allowImportOnly) {
   const parsed = nodePath.posix.parse(normalized.replace(/\\/g, "/"));
   // The directory portion of the (normalized) import path, joined onto `base`.
   const subDir = parsed.dir && parsed.dir !== "" ? parsed.dir : "";
-  const dir = subDir ? nodePath.join(base, subDir) : base;
+  // An absolute path (`@use "/x/y"`) replaces the base, as resolving a URL does.
+  const dir = nodePath.isAbsolute(subDir) ? subDir : subDir ? nodePath.join(base, subDir) : base;
   const file = parsed.base || normalized;
 
   // Explicit `.css`: only the plain-CSS candidate.
@@ -181,46 +182,62 @@ function loadFsPath(path) {
   return { contents, syntax: syntaxForPath(path), sourceMapUrl: null };
 }
 
+/** A tier matched more than one file: dart errors, sasso reports a miss. */
+const AMBIGUOUS = Symbol("ambiguous");
+
 /**
- * A Node-fs importer searching, in order, the containing file's directory then
- * `loadPaths`, with dart-faithful partial/index/import-only precedence.
+ * The Node-fs half of the chain: `relative` looks beside the containing file,
+ * `canonicalize` in `loadPaths`, both with dart-faithful partial/index/
+ * import-only precedence. They are separate because dart asks the user's
+ * importers in between (see `makeWalk`).
+ *
+ * Unlike the CLI's FsImporter there is no fallback to the CWD: dart-sass's
+ * `compileString` only resolves relative URLs when given a `url` (or via
+ * `loadPaths`), so an import with neither simply misses.
+ *
+ * `deps` collects dart's `quietDeps` provenance, which is about how a file was
+ * REACHED, not where it lives: a file found through a load path is a
+ * dependency, and so is anything a dependency loads relatively — but a file
+ * the entry loads relatively is not, even when it sits under a load path.
+ * (Measured against dart-sass 1.104.1 on 2026-09-17; the same rule the native
+ * CLI's FsImporter applies in ../../src/importer.rs.)
  */
 export function makeFsImporter(loadPaths, deps) {
   const bases = (loadPaths || []).map((p) => String(p));
   const caseCache = new Map();
   return {
-    canonicalize(url, fromImport, containingHref) {
-      // Base directories: the containing file's dir (when it is a file: URL),
-      // then the configured load paths. Unlike the CLI's FsImporter we do NOT
-      // fall back to the CWD when there is no containing file — dart-sass's
-      // `compileString` only resolves relative URLs when given a `url` (or via
-      // `loadPaths`), so an import with neither simply misses.
-      const baseDirs = [];
-      let firstLoadPath = 0; // index in baseDirs where the load paths begin
-      if (containingHref) {
+    /** Beside `containingHref`, a `file:` URL. May return `AMBIGUOUS`. */
+    relative(url, fromImport, containingHref) {
+      let dir;
+      try {
+        dir = nodePath.dirname(fileURLToPath(containingHref));
+      } catch {
+        return null; // a file: URL that names no local path
+      }
+      const r = resolveInBase(dir, url, fromImport);
+      if (r === null) return null;
+      if (r === "ambiguous") return AMBIGUOUS;
+      const href = canonicalHrefFor(r, caseCache);
+      if (deps && deps.has(containingHref)) deps.add(href);
+      return href;
+    },
+    canonicalize(url, fromImport) {
+      let path = url;
+      if (hasUrlScheme(url)) {
+        // A load path answers an absolute `file:` URL too, and no other scheme.
+        if (!/^file:/i.test(url)) return null;
         try {
-          baseDirs.push(nodePath.dirname(fileURLToPath(containingHref)));
-          firstLoadPath = 1;
+          path = fileURLToPath(url);
         } catch {
-          // containing URL isn't a file: URL — skip relative resolution
+          return null;
         }
       }
-      for (const b of bases) baseDirs.push(b);
-
-      for (let i = 0; i < baseDirs.length; i++) {
-        const r = resolveInBase(baseDirs[i], url, fromImport);
-        if (r === "ambiguous") return null; // dart errors; we treat as a miss
+      for (const base of bases) {
+        const r = resolveInBase(base, path, fromImport);
+        if (r === "ambiguous") return null;
         if (r) {
           const href = canonicalHrefFor(r, caseCache);
-          // dart's `quietDeps` rule is about how a file was REACHED, not where
-          // it lives: a file found through a load path is a dependency, and so
-          // is anything a dependency loads relatively — but a file the entry
-          // loads relatively is not, even when it sits under a load path.
-          // (Measured against dart-sass 1.104.1 on 2026-09-17; the same rule
-          // the native CLI's FsImporter applies in ../../src/importer.rs.)
-          if (deps && (i >= firstLoadPath || (containingHref && deps.has(containingHref)))) {
-            deps.add(href);
-          }
+          if (deps) deps.add(href);
           return href;
         }
       }
@@ -236,6 +253,101 @@ export function makeFsImporter(loadPaths, deps) {
       return loadFsPath(path);
     },
   };
+}
+
+// --- resolution order ------------------------------------------------------
+
+/** Whether `url` is absolute, i.e. carries a scheme. A Windows drive does not count. */
+function hasUrlScheme(url) {
+  return /^[a-z][a-z0-9+.-]*:/i.test(url) && !(process.platform === "win32" && /^[a-z]:[\\/]/i.test(url));
+}
+
+/**
+ * `url` resolved against the canonical URL of the file that loads it.
+ *
+ * WHATWG `URL` refuses a relative reference on an opaque base (`virt:a`), which
+ * dart's `Uri.resolve` merges: `b` from `virt:x/a` is `virt:x/b`, and `../b`
+ * is `virt:/b` (measured against dart-sass 1.109.0 on 2026-12-27).
+ */
+function resolveUrl(url, baseHref) {
+  try {
+    return new URL(url, baseHref).href;
+  } catch {
+    const colon = baseHref.indexOf(":");
+    const basePath = baseHref.slice(colon + 1).replace(/[?#].*$/s, "");
+    const merged = url.startsWith("/") ? url : basePath.slice(0, basePath.lastIndexOf("/") + 1) + url;
+    const out = [];
+    for (const seg of merged.split("/")) {
+      if (seg === ".") continue;
+      if (seg !== "..") out.push(seg);
+      else if (out.length) {
+        out.pop();
+        if (!out.length) out.push("");
+      }
+    }
+    return baseHref.slice(0, colon + 1) + out.join("/").replace(/ /g, "%20");
+  }
+}
+
+/**
+ * dart-sass's resolution order, for both engines (`ImportCache.canonicalize`;
+ * measured against 1.109.0's JS API, 2026-12-27):
+ *
+ *   1. a relative url, resolved against the containing file's canonical URL, is
+ *      offered to the importer that loaded that file, and to no other — the
+ *      filesystem for a file that came from disk, entry included;
+ *   2. then the url as written goes to `resolvers` in order.
+ *
+ * So a user importer cannot take over a file's own sibling, and a file a user
+ * importer loaded reaches a sibling on disk only if that importer says so.
+ *
+ * `baseOf(containingHref, owned)` names the importer for step 1, or `null`.
+ * `note(canonicalHref, resolver, containingHref)` records who answered. Maybe-async: the result
+ * is a plain value unless a resolver returned a thenable.
+ */
+export function makeWalk(resolvers, baseOf, note) {
+  // Step 1 answers do not depend on which file asked, so siblings share them,
+  // as they do in dart. Without this, N files importing `~x` from one directory
+  // cost N extra callbacks.
+  const relative = new Map();
+  const askBase = (base, url, fromImport, containing) => {
+    if (base.relative) return base.relative(url, fromImport, containing);
+    const resolved = resolveUrl(url, containing);
+    let cache = relative.get(base);
+    if (!cache) relative.set(base, (cache = new Map()));
+    const key = `${fromImport ? 1 : 0}${resolved}`;
+    if (!cache.has(key)) cache.set(key, base.canonicalize(resolved, fromImport, null));
+    return cache.get(key);
+  };
+
+  const step = (i, url, fromImport, containing, owned) => {
+    for (; i < resolvers.length; i++) {
+      let r;
+      let canon;
+      if (i < 0) {
+        r = containing && !hasUrlScheme(url) ? baseOf(containing, owned) : null;
+        if (!r) continue;
+        canon = askBase(r, url, fromImport, containing);
+      } else {
+        r = resolvers[i];
+        canon = r.canonicalize(url, fromImport, containing);
+      }
+      if (isThenable(canon)) {
+        return canon.then((c) => {
+          if (c == null) return step(i + 1, url, fromImport, containing, owned);
+          note(c, r, containing);
+          return c;
+        });
+      }
+      if (canon === AMBIGUOUS) return null;
+      if (canon != null) {
+        note(canon, r, containing);
+        return canon;
+      }
+    }
+    return null;
+  };
+  return (url, fromImport, containing, owned) => step(-1, url, fromImport, containing, owned);
 }
 
 // --- user (dart-sass modern) importer bridging -----------------------------
@@ -272,8 +384,14 @@ const loadMap = (r) => ({
 
 /** Wrap a user `{ canonicalize, load }` dart-sass Importer (`async` = await Promises). */
 function wrapImporter(imp, async) {
+  const nonCanonical = [].concat(imp.nonCanonicalScheme ?? []);
   return {
     canonicalize(url, fromImport, containingHref) {
+      // dart hands over `containingUrl` only where the answer may depend on it:
+      // for a relative url, or a scheme the importer declared non-canonical.
+      if (hasUrlScheme(url) && !nonCanonical.includes(url.slice(0, url.indexOf(":")).toLowerCase())) {
+        containingHref = null;
+      }
       return settle(imp.canonicalize(url, ctxFor(fromImport, containingHref)), toHref, async);
     },
     load(canonicalHref) {
@@ -302,6 +420,9 @@ function wrapFileImporter(imp, async) {
   };
   return {
     canonicalize(url, fromImport, containingHref) {
+      // A `file:` URL is already the answer `findFileUrl` would give, so dart
+      // resolves it on disk without asking.
+      if (/^file:/i.test(url)) return finish(url, fromImport);
       const raw = imp.findFileUrl(url, ctxFor(fromImport, containingHref));
       if (isThenable(raw)) {
         if (!async) throw new Error(ASYNC_UNSUPPORTED);
