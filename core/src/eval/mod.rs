@@ -48,15 +48,17 @@ use member_order::{ForwardView, ModuleOrder, OrderRecorder};
 pub(crate) use binop::eval_div;
 
 /// One cached `@import` resolution: (resolved canonical key, syntax, parsed
-/// sheet, source text, the importer's `source_map_url`), shared across
-/// repeated imports within a single compile. The source rides along so
-/// re-executions can swap it in as the current diagnostics/stamp context.
+/// sheet, source text, the importer's `source_map_url`, unique import-site id),
+/// shared across repeated imports within a single compile. The source rides
+/// along so re-executions can swap it in as the current diagnostics/stamp
+/// context, and the id separates different owners that share one canonical URL.
 type CachedImport = std::rc::Rc<(
     String,
     Syntax,
     crate::ast::Stylesheet,
     std::rc::Rc<str>,
     Option<String>,
+    u64,
 )>;
 
 /// Parse source with the front-end matching its syntax.
@@ -1242,8 +1244,16 @@ pub(crate) struct Evaluator<'a> {
     loading_reference: bool,
     has_deferred_css_errors: bool,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
-    /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
-    import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
+    /// `(url, containing_canonical, import_id)`, holding `(resolved key, syntax,
+    /// parsed sheet, source, source_map_url, import_id)`. Including
+    /// `containing_canonical` and `import_id` keeps different owners in the
+    /// same directory (or sharing a canonical URL) from reusing each other's
+    /// relative resolution.
+    import_cache: HashMap<(String, Rc<CanonicalUrl>, u64), CachedImport>,
+    /// Distinguishes `@import` loads when the same canonical URL is reached
+    /// through different importer owners (`0` for the entry and `@use` modules).
+    current_import_id: u64,
+    next_import_id: u64,
     /// The current file's interned diagnostic id for [`Self::stamp`], or 0
     /// when not yet interned. Every `current_url` assignment resets it.
     current_url_stamp: u32,
@@ -2083,6 +2093,8 @@ impl<'a> Evaluator<'a> {
             loading_reference: false,
             has_deferred_css_errors: false,
             import_cache: HashMap::default(),
+            current_import_id: 0,
+            next_import_id: 1,
             current_url_stamp: 0,
             functions: vec![None],
             mixins: vec![None],
@@ -4413,13 +4425,16 @@ impl<'a> Evaluator<'a> {
                     }
                     // (The `[import]` deprecation for this rule was emitted
                     // when its file was parsed: `warn_import_rules`.)
-                    let base = self.current_file_dir.clone();
                     // Per-compile import cache (dart-sass ImportCache): the
-                    // same URL imported from the same base directory shares
-                    // one resolution + parse; the body still EXECUTES per
-                    // import (Sass semantics). Misses and parse errors are
+                    // same URL imported from the same containing file + owner
+                    // shares one resolution + parse; the body still EXECUTES
+                    // per import (Sass semantics). Misses and parse errors are
                     // not cached — they re-error identically.
-                    let cache_key = (path.clone(), base.clone());
+                    let cache_key = (
+                        path.clone(),
+                        Rc::clone(&self.current_canonical),
+                        self.current_import_id,
+                    );
                     let entry = match self.import_cache.get(&cache_key) {
                         Some(e) => {
                             if self.is_loading(&e.0) {
@@ -4515,12 +4530,15 @@ impl<'a> Evaluator<'a> {
                                             return Err(err);
                                         }
                                     };
+                                    let import_id = self.next_import_id;
+                                    self.next_import_id += 1;
                                     let e = std::rc::Rc::new((
                                         resolved_key,
                                         syntax,
                                         sheet,
                                         std::rc::Rc::<str>::from(src.as_str()),
                                         source_map_url,
+                                        import_id,
                                     ));
                                     self.import_cache.insert(cache_key, e.clone());
                                     Some(e)
@@ -4583,6 +4601,7 @@ impl<'a> Evaluator<'a> {
                                     Rc::new(CanonicalUrl::new(resolved_key.clone())),
                                 )
                             };
+                            let saved_import_id = std::mem::replace(&mut self.current_import_id, entry.5);
                             // A plain-CSS file imports as plain CSS: nesting
                             // preserved, no Sass evaluation (same as `@use`).
                             if matches!(syntax, Syntax::Css) {
@@ -4593,6 +4612,7 @@ impl<'a> Evaluator<'a> {
                                 self.loading.pop();
                                 self.current_file_dir = saved_dir;
                                 self.current_canonical = saved_canonical;
+                                self.current_import_id = saved_import_id;
                                 self.current_url = saved_import_url;
                                 self.current_source = saved_import_source;
                                 self.current_url_stamp = 0;
@@ -4699,6 +4719,7 @@ impl<'a> Evaluator<'a> {
                             self.current_url_stamp = 0;
                             self.current_file_dir = saved_dir;
                             self.current_canonical = saved_canonical;
+                            self.current_import_id = saved_import_id;
                             self.import_clone = saved_clone;
                             if let Some((p, c, i, id)) = saved_pending_consumed {
                                 self.pending_config = p;

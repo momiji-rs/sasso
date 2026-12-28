@@ -6394,3 +6394,106 @@ fn an_import_loop_is_about_the_file_not_its_name() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `@import` caching must include the containing canonical URL and load owner,
+/// so two importers sharing a directory (or canonical URL) do not reuse each
+/// other's relative resolution, while repeated `@import`s from the same file
+/// still hit the cache.
+#[test]
+fn import_cache_respects_importer_owner_in_same_dir() {
+    use sasso::{CanonicalUrl, CanonicalizeContext, Importer, ImporterError, ImporterResult, Syntax};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    struct OwnerAwareImporter {
+        owners: RefCell<HashMap<String, &'static str>>,
+        canon_calls: RefCell<Vec<String>>,
+        load_calls: RefCell<Vec<String>>,
+    }
+
+    impl Importer for OwnerAwareImporter {
+        fn canonicalize(
+            &self,
+            url: &str,
+            ctx: &CanonicalizeContext<'_>,
+        ) -> Result<Option<CanonicalUrl>, ImporterError> {
+            let containing = ctx.containing_url.map(|c| c.as_str()).unwrap_or("");
+            self.canon_calls.borrow_mut().push(format!("{url}@{containing}"));
+            let owner = self.owners.borrow().get(containing).copied();
+            let resolved = match (owner, url) {
+                // Case A: custom importer owns `file:///dir/_a.scss` and resolves its sibling `sib`
+                (_, "~a") => {
+                    self.owners.borrow_mut().insert("file:///dir/_a.scss".into(), "A");
+                    Some("file:///dir/_a.scss")
+                }
+                (Some("A"), "sib") => Some("virt:s"),
+                // Entry owns `file:///dir/entry.scss` and resolves its sibling `sib`
+                (None, "sib") if containing == "file:///dir/entry.scss" => Some("file:///dir/_sib.scss"),
+                // Case B: two files in `virt:/d/` owned by different virtual owners
+                (_, "va") => {
+                    self.owners.borrow_mut().insert("virt:/d/a".into(), "VA");
+                    Some("virt:/d/a")
+                }
+                (_, "vb") => {
+                    self.owners.borrow_mut().insert("virt:/d/b".into(), "VB");
+                    Some("virt:/d/b")
+                }
+                (Some("VA"), "vsib") => Some("virt:/d/sibA"),
+                (Some("VB"), "vsib") => Some("virt:/d/sibB"),
+                // Case C: repeated `@import "rep"` from the same file
+                (_, "rep") => Some("virt:/d/rep"),
+                _ => None,
+            };
+            Ok(resolved.map(CanonicalUrl::new))
+        }
+
+        fn load(&self, canonical: &CanonicalUrl) -> Result<Option<ImporterResult>, ImporterError> {
+            let key = canonical.as_str();
+            self.load_calls.borrow_mut().push(key.to_string());
+            let contents = match key {
+                "file:///dir/_a.scss" => "@import \"sib\";",
+                "virt:s" => ".u { a: b; }",
+                "file:///dir/_sib.scss" => ".sib { a: fs; }",
+                "virt:/d/a" => "@import \"vsib\";",
+                "virt:/d/b" => "@import \"vsib\";",
+                "virt:/d/sibA" => ".va { x: 1; }",
+                "virt:/d/sibB" => ".vb { x: 2; }",
+                "virt:/d/rep" => ".rep { r: 1; }",
+                _ => return Ok(None),
+            };
+            Ok(Some(ImporterResult {
+                contents: contents.to_string(),
+                syntax: Syntax::Scss,
+                source_map_url: None,
+            }))
+        }
+    }
+
+    let imp = OwnerAwareImporter {
+        owners: RefCell::default(),
+        canon_calls: RefCell::default(),
+        load_calls: RefCell::default(),
+    };
+    let opts = Options::default()
+        .with_importer(&imp)
+        .with_url("file:///dir/entry.scss");
+
+    // Case A: `~a` (file:///dir/_a.scss) imports `sib` -> virt:s; entry imports `sib` -> _sib.scss
+    let css_a = compile("@import \"~a\"; @import \"sib\";", &opts).unwrap();
+    assert_eq!(css_a, ".u {\n  a: b;\n}\n\n.sib {\n  a: fs;\n}");
+
+    // Case B: `virt:/d/a` and `virt:/d/b` share a directory but belong to different owners
+    let css_b = compile("@import \"va\"; @import \"vb\";", &opts).unwrap();
+    assert_eq!(css_b, ".va {\n  x: 1;\n}\n\n.vb {\n  x: 2;\n}");
+
+    // Case C: repeated `@import "rep"` in the same file still hits the cache
+    imp.canon_calls.borrow_mut().clear();
+    imp.load_calls.borrow_mut().clear();
+    let css_c = compile("@import \"rep\"; @import \"rep\";", &opts).unwrap();
+    assert_eq!(css_c, ".rep {\n  r: 1;\n}\n\n.rep {\n  r: 1;\n}");
+    assert_eq!(
+        imp.canon_calls.borrow().as_slice(),
+        ["rep@file:///dir/entry.scss"]
+    );
+    assert_eq!(imp.load_calls.borrow().as_slice(), ["virt:/d/rep"]);
+}
