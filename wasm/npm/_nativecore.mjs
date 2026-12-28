@@ -107,7 +107,14 @@ export function loadNative() {
     if (typeof native.compileBatch === "function") _cliBatch = compileBatch;
     loadError = null;
   } catch (e) {
-    loadError = e ?? new Error("sasso/native: loading the addon failed");
+    loadError =
+      e instanceof Error
+        ? e
+        : new Error(
+            e !== undefined && e !== null && e !== ""
+              ? String(e)
+              : "sasso/native: loading the addon failed",
+          );
   }
   return loadError;
 }

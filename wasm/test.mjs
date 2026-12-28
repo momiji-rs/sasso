@@ -520,6 +520,18 @@ await checkImporterOrder("speed", speed);
   assert.notEqual(demanded.status, 0, "SASSO_ENGINE=native with no addon fails loudly");
   assert.match(demanded.stderr, /no native binding|Cannot find module/, "… naming the missing binding");
 
+  // Falsy throws (`""`, `0`, `false`) from a binding override still record a
+  // truthy Error so fallback and SASSO_ENGINE=native both work as expected.
+  for (const [label, lit] of [["empty string", '""'], ["zero", "0"], ["false", "false"]]) {
+    const falsyTrap = join(root, `falsy-${label.replace(" ", "-")}.cjs`);
+    writeFileSync(falsyTrap, `throw ${lit};\n`);
+    const falsyFallback = parse(compileWith({ SASSO_NATIVE_BINARY: falsyTrap }), `falsy throw (${label}) falls back to wasm`);
+    assert.equal(falsyFallback.info, size.info, `falsy throw (${label}) reports wasm engine`);
+    assert.equal(falsyFallback.css, expected, `falsy throw (${label}) compiles identically`);
+    const falsyDemanded = compileWith({ SASSO_ENGINE: "native", SASSO_NATIVE_BINARY: falsyTrap });
+    assert.notEqual(falsyDemanded.status, 0, `falsy throw (${label}) with SASSO_ENGINE=native fails loudly`);
+  }
+
   // Package exports: the "node" condition reaches this entry through the
   // package root, for both ESM import and CJS require (require(esm) is
   // available from Node 22.12; older Node could never require this ESM-only
