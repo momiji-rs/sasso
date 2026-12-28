@@ -314,16 +314,16 @@
     "ERR Module loop: this module is already being loaded."
   ],
   "ambRel": [
-    "ERR It's not clear which file to import. Found:"
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
   ],
   "ambImport": [
-    "ERR It's not clear which file to import. Found:"
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
   ],
   "ambLP": [
-    "ERR It's not clear which file to import. Found:"
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
   ],
   "ambFF": [
-    "ERR It's not clear which file to import. Found:",
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]",
     "F?~a =>FS/amb"
   ],
   "ffNotFile": [
@@ -353,5 +353,54 @@
   "noUrl": [
     "ERR Can't find stylesheet to import.",
     "A?sib"
+  ],
+  "importSameDirOwners": [
+    ".u{a:b;}.sib{a:fs;} L:FS/entry.scss,FS/_a.scss,virt:s,FS/_sib.scss",
+    "A?~a imp in FS/entry.scss =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib imp =>virt:s",
+    "A!virt:s"
+  ],
+  "importTwoVirtOwners": [
+    ".a{x:1;}.b{x:2;} L:virt:/d/a,virt:/d/sibA,virt:/d/b,virt:/d/sibB",
+    "A?a imp =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/sib imp =>virt:/d/sibA",
+    "A!virt:/d/sibA",
+    "A?b imp",
+    "B?b imp =>virt:/d/b",
+    "B!virt:/d/b",
+    "B?virt:/d/sib imp =>virt:/d/sibB",
+    "B!virt:/d/sibB"
+  ],
+  "importSameCanonTwoOwners": [
+    ".u{a:b;}.sib{a:fs;} L:FS/entry.scss,FS/_relsib_imp.scss,virt:s,FS/_sib.scss",
+    "A?~a imp in FS/entry.scss =>FS/_relsib_imp.scss",
+    "A!FS/_relsib_imp.scss",
+    "A?FS/sib imp =>virt:s",
+    "A!virt:s"
+  ],
+  "opaqueQueryFrag": [
+    ".b{c:d;} L:virt:x/a,virt:x/b",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/b?q=x/../y#frag/z =>virt:x/b",
+    "A!virt:x/b"
+  ],
+  "opaqueDotSlash": [
+    ".s{a:1;}.p{a:2;} L:virt:x/a,virt:x/sub/,virt:x/",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/sub/ =>virt:x/sub/",
+    "A!virt:x/sub/",
+    "A?virt:x/ =>virt:x/",
+    "A!virt:x/"
+  ],
+  "opaqueNonAscii": [
+    ".c{a:1;} L:virt:x/a,virt:x/cafe",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/caf%C3%A9%20b =>virt:x/cafe",
+    "A!virt:x/cafe"
   ]
 }

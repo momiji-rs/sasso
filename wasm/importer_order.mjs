@@ -19,6 +19,7 @@ const GOLDEN = new URL("./importer_order.json", import.meta.url);
 const FILES = {
   "_sib.scss": ".sib{a:fs}",
   "_relsib.scss": '@use "sib";',
+  "_relsib_imp.scss": '@import "sib";',
   "entry.scss": '@use "sib";',
   "_amb.scss": ".amb{a:partial}",
   "amb.scss": ".amb{a:plain}",
@@ -124,6 +125,12 @@ const makeCases = ({ mk, ff }, B, ent, FS, LP) => ({
   entryImpNoUrl:l=>['@use "b";',{importer:mk('E',{b:['virt:b','.b{c:d}']},l),importers:[mk('A',{},l)]}],
   entryImpNoUrlMap:l=>['@use "b"; @use "c";',{sourceMap:true,importer:mk('E',{b:['virt:b','.b{c:d}']},l),importers:[mk('A',{c:['virt:c','.c{c:d}']},l)]}],
   noUrl:l=>['@use "sib";',{importers:[mk('A',{},l)]}],
+  importSameDirOwners:l=>['@import "~a"; @import "sib";',{url:new URL(ent),importers:[mk('A',{'~a':[B+'_a.scss','@import "sib";'],[B+'sib']:['virt:s','.u{a:b}']},l)]}],
+  importTwoVirtOwners:l=>['@import "a"; @import "b";',{importers:[mk('A',{a:['virt:/d/a','@import "sib";'],'virt:/d/sib':['virt:/d/sibA','.a{x:1}']},l),mk('B',{b:['virt:/d/b','@import "sib";'],'virt:/d/sib':['virt:/d/sibB','.b{x:2}']},l)]}],
+  importSameCanonTwoOwners:l=>['@import "~a"; @import "relsib_imp";',{url:new URL(ent),importers:[mk('A',{'~a':[B+'_relsib_imp.scss','@import "sib";'],[B+'sib']:['virt:s','.u{a:b}']},l)]}],
+  opaqueQueryFrag:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "b?q=x/../y#frag/z" as q;'],'virt:x/b?q=x/../y#frag/z':['virt:x/b','.b{c:d}']},l)]}],
+  opaqueDotSlash:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "sub/." as q; @use "sub/.." as r;'],'virt:x/sub/':['virt:x/sub/','.s{a:1}'],'virt:x/':['virt:x/','.p{a:2}']},l)]}],
+  opaqueNonAscii:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "café b" as q;'],'virt:x/caf%C3%A9%20b':['virt:x/cafe','.c{a:1}']},l)]}],
 });
 
 /** Run every case through `api`, sync and async. */
@@ -151,7 +158,14 @@ async function observe(api) {
               : await api["compileString" + suffix](source, options);
           result = `${r.css.replace(/\s+/g, "")} L:${r.loadedUrls.map(short)}`;
         } catch (e) {
-          result = "ERR " + String(e.sassMessage ?? e.message).split("\n")[0];
+          const msg = String(e.sassMessage ?? e.message);
+          const lines = msg.split("\n");
+          if (lines[0] === "It's not clear which file to import. Found:") {
+            const cands = lines.slice(1).map((l) => l.trim().split(/[\\/]/).at(-1));
+            result = `ERR ${lines[0]} [${cands.join(",")}]`;
+          } else {
+            result = "ERR " + lines[0];
+          }
         }
         runs.push([result, ...log]);
       }
