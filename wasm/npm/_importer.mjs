@@ -318,15 +318,17 @@ export function resolveUrl(url, baseHref) {
     const lastSlash = basePath.lastIndexOf("/");
     let crossedRoot = false;
     if (lastSlash >= 0 && !url.startsWith("/")) {
-      let depth = basePath.slice(0, lastSlash).split("/").filter(Boolean).length;
+      let depth = basePath.slice(0, lastSlash).split("/").length;
       const relPath = url.replace(/[?#].*$/s, "");
-      for (const seg of relPath.split("/")) {
-        if (seg === "" || seg === ".") continue;
-        if (seg === "..") {
-          if (depth > 0) depth--;
-          if (depth === 0) crossedRoot = true;
-        } else {
-          depth++;
+      if (relPath) {
+        for (const seg of relPath.split("/")) {
+          if (seg === ".") continue;
+          if (seg === "..") {
+            if (depth > 0) depth--;
+            if (depth === 0) crossedRoot = true;
+          } else {
+            depth++;
+          }
         }
       }
     }
