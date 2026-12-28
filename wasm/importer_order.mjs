@@ -136,6 +136,9 @@ const makeCases = ({ mk, ff }, B, ent, FS, LP) => ({
   importReplayOwner:l=>['$pass: 1; @import "~a"; @import "replay_a"; $pass: 2; @import "~a";',{url:new URL(ent),importers:[mk('A',{'~a':[B+'_replay_a.scss','@use "sass:meta"; @if $pass == 2 { @include meta.load-css("sib2"); } .va{p:$pass}'],[B+'sib2']:['virt:s2','.sib2{from:virt}']},l)]}],
   opaqueDotDotMulti:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "../b/c" as q;'],'virt:/b/c':['virt:/b/c','.bc{x:1}']},l)]}],
   entryImpNonCanon:l=>{const e=mk('E',{'pkg:a/b':['canon:b','.b{x:1}']},l);e.nonCanonicalScheme='pkg';return['@use "b" as z;',{url:new URL('pkg:a/index'),importer:e}];},
+  opaqueEmptySeg:l=>['@use "virt:x//a" as z;',{importers:[mk('A',{'virt:x//a':['virt:x//a','@use "../b" as q;'],'virt:x/b':['virt:x/b','.b{x:1}']},l)]}],
+  importAbsCache:l=>['@import "virt:a"; @import "virt:a";',{url:new URL(ent),importers:[mk('A',{'virt:a':['virt:a','.a{x:1}']},l)]}],
+  nonCanonSelf:l=>{const a=mk('A',{'virt:a':['virt:a','.a{x:1}']},l);a.nonCanonicalScheme='virt';return['@use "virt:a" as z;',{importers:[a]}];},
 });
 
 /** Run every case through `api`, sync and async. */
@@ -169,7 +172,7 @@ async function observe(api) {
             const cands = lines.slice(1).map((l) => l.trim().split(/[\\/]/).at(-1));
             result = `ERR ${lines[0]} [${cands.join(",")}]`;
           } else {
-            result = "ERR " + lines[0];
+            result = "ERR " + lines[0].replace(/^Importer Instance of '[^']+' canonicalized /, "Importer canonicalized ");
           }
         }
         runs.push([result, ...log]);

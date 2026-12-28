@@ -492,12 +492,23 @@ await checkImporterOrder("speed", speed);
     assert.equal(r.status, 0, `${label} (stderr: ${r.stderr})`);
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
   };
-  const nativeAvailable =
-    spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("./npm/native.mjs", import.meta.url).href)});`], {
+  const nativeProbe = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("./npm/native.mjs", import.meta.url).href)});`],
+    {
       encoding: "utf8",
       env: baseEnv,
       timeout: 60000,
-    }).status === 0;
+    },
+  );
+  if (nativeProbe.status !== 0) {
+    assert.match(
+      nativeProbe.stderr,
+      /no native binding/,
+      `default node entry: native probe failed unexpectedly (${nativeProbe.stderr.slice(0, 200)})`,
+    );
+  }
+  const nativeAvailable = nativeProbe.status === 0;
   const expected = size.compileString(".a { b: 1 + 1 }").css;
 
   const natural = parse(compileWith({}), "default node entry compiles");

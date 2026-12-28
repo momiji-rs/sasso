@@ -422,5 +422,21 @@
     ".b{x:1;} L:pkg:a/index,canon:b",
     "E?pkg:a/b in pkg:a/index =>canon:b",
     "E!canon:b"
+  ],
+  "opaqueEmptySeg": [
+    ".b{x:1;} L:virt:x//a,virt:x/b",
+    "A?virt:x//a =>virt:x//a",
+    "A!virt:x//a",
+    "A?virt:x/b =>virt:x/b",
+    "A!virt:x/b"
+  ],
+  "importAbsCache": [
+    ".a{x:1;}.a{x:1;} L:FS/entry.scss,virt:a",
+    "A?virt:a imp =>virt:a",
+    "A!virt:a"
+  ],
+  "nonCanonSelf": [
+    "ERR Importer canonicalized virt:a to virt:a, which uses a scheme declared as non-canonical.",
+    "A?virt:a =>virt:a"
   ]
 }
