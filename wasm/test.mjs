@@ -17,7 +17,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as size from "./npm/sasso.mjs";
 import { checkImporterOrder } from "./importer_order.mjs";
 import * as speed from "./npm/sasso.speed.mjs";
-import { canonicalFsPath } from "./npm/_importer.mjs";
+import { canonicalFsPath, splitImportPath, resolveUrl } from "./npm/_importer.mjs";
 
 // Every CLI case below is about what `cli.mjs` ITSELF does, so delegation to a
 // release binary is off for all of them and switched back on only by the cases
@@ -544,6 +544,46 @@ await checkImporterOrder("speed", speed);
   }
 
   console.log("ok: default node entry — native when available, wasm fallback, SASSO_ENGINE, import/require exports");
+}
+
+// === Windows root preservation in splitImportPath & RFC 3986 opaque-base resolveUrl ===
+{
+  assert.deepEqual(splitImportPath("C:\\tokens", true), { absolute: true, subDir: "C:/", file: "tokens" });
+  assert.deepEqual(splitImportPath("C:\\a\\b\\..\\tokens", true), { absolute: true, subDir: "C:/a", file: "tokens" });
+  assert.deepEqual(splitImportPath("\\\\server\\share\\tokens", true), {
+    absolute: true,
+    subDir: "//server/share/",
+    file: "tokens",
+  });
+  assert.deepEqual(splitImportPath("\\\\server\\share\\sub\\tokens", true), {
+    absolute: true,
+    subDir: "//server/share/sub",
+    file: "tokens",
+  });
+  assert.deepEqual(splitImportPath("/sib", false), { absolute: true, subDir: "/", file: "sib" });
+  assert.deepEqual(splitImportPath("/x/y", false), { absolute: true, subDir: "/x", file: "y" });
+  assert.deepEqual(splitImportPath("/../sib", false), { absolute: true, subDir: "/", file: "sib" });
+  assert.deepEqual(splitImportPath("foo/bar/../baz", false), { absolute: false, subDir: "foo", file: "baz" });
+  assert.deepEqual(splitImportPath("../sib", false), { absolute: false, subDir: "..", file: "sib" });
+
+  for (const [base, rel, want] of [
+    ["virt:x/a", "b?q=x/../y#frag/z", "virt:x/b?q=x/../y#frag/z"],
+    ["virt:x/a", "?q=1", "virt:x/a?q=1"],
+    ["virt:x/a", "#frag", "virt:x/a#frag"],
+    ["virt:x/a", "sub/.", "virt:x/sub/"],
+    ["virt:x/a", "sub/..", "virt:x/"],
+    ["virt:x/a", ".", "virt:x/"],
+    ["virt:x/a", "..", "virt:/"],
+    ["virt:x/a", "../b", "virt:/b"],
+    ["virt:x/a", "café b", "virt:x/caf%C3%A9%20b"],
+    ["virt:x/y/a", "../b", "virt:x/b"],
+    ["virt:a", "../b", "virt:b"],
+    ["virt:x/a?old=1#oldf", "#newf", "virt:x/a?old=1#newf"],
+    ["virt:x/a", "//h/b", "virt://h/b"],
+  ]) {
+    assert.equal(resolveUrl(rel, base), want, `resolveUrl(${rel}, ${base})`);
+  }
+  console.log("ok: splitImportPath (Windows drive/UNC + POSIX) & resolveUrl (opaque URI RFC 3986)");
 }
 
 // === Phase 3: CLI (bin) smoke test ===

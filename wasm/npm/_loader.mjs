@@ -90,7 +90,7 @@ export const info = `dart-sass\t${DART_SASS_COMPAT}\t(sasso ${VERSION})\t[Rust]`
 /** Coerce a path or URL to a `file:` (or other-scheme) URL for `loadedUrls`. */
 function toFileUrl(pathOrUrl) {
   if (pathOrUrl instanceof URL) return pathOrUrl;
-  if (typeof pathOrUrl === "string" && /^[a-z][a-z0-9+.-]*:/i.test(pathOrUrl)) {
+  if (typeof pathOrUrl === "string" && hasUrlScheme(pathOrUrl)) {
     return new URL(pathOrUrl);
   }
   return pathToFileURL(String(pathOrUrl));

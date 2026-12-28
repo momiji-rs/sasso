@@ -66,22 +66,41 @@ function isFile(p) {
 
 // --- dart-sass filesystem resolution (port of src/importer.rs) -------------
 
-/** Lexically remove `.` / `..` segments from a URL path (no fs access). */
-function lexicalNormalize(path) {
+/**
+ * Split and lexically normalize an import path, preserving POSIX (`/`),
+ * Windows drive (`C:/`) and UNC (`//host/share/`) roots.
+ */
+export function splitImportPath(rawPath, win32 = process.platform === "win32") {
+  const p = win32 ? rawPath.replace(/\\/g, "/") : rawPath;
+  let root = "";
+  let rest = p;
+  if (win32) {
+    const unc = /^\/\/[^/]+\/[^/]+(\/|$)/.exec(p);
+    if (unc) {
+      root = unc[0].endsWith("/") ? unc[0] : unc[0] + "/";
+      rest = p.slice(unc[0].length);
+    } else if (/^[a-z]:\//i.test(p)) {
+      root = p.slice(0, 3);
+      rest = p.slice(3);
+    }
+  }
+  if (!root && p.startsWith("/")) {
+    root = "/";
+    rest = p.slice(1);
+  }
   const out = [];
-  for (const seg of path.split("/")) {
+  for (const seg of rest.split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") {
       if (out.length && out[out.length - 1] !== "..") out.pop();
-      else out.push("..");
+      else if (!root) out.push("..");
     } else {
       out.push(seg);
     }
   }
-  let s = out.join("/");
-  if (path.startsWith("/")) s = "/" + s;
-  if (s === "") s = ".";
-  return s;
+  const file = out.pop() ?? ".";
+  const subDir = root ? root + out.join("/") : out.join("/");
+  return { absolute: root !== "", subDir, file };
 }
 
 /**
@@ -127,13 +146,9 @@ function tierWithExtensions(dir, stem, importOnly) {
 // Resolve `path` against `base` following dart-sass precedence. Returns an
 // absolute path or `null` (not found here), and throws for an ambiguous match.
 function resolveInBase(base, path, allowImportOnly) {
-  const normalized = lexicalNormalize(path);
-  const parsed = nodePath.posix.parse(normalized.replace(/\\/g, "/"));
-  // The directory portion of the (normalized) import path, joined onto `base`.
-  const subDir = parsed.dir && parsed.dir !== "" ? parsed.dir : "";
-  // An absolute path (`@use "/x/y"`) replaces the base, as resolving a URL does.
-  const dir = nodePath.isAbsolute(subDir) ? subDir : subDir ? nodePath.join(base, subDir) : base;
-  const file = parsed.base || normalized;
+  const { absolute, subDir, file } = splitImportPath(path);
+  // An absolute path (`@use "/x/y"`, `C:/x/y`, `\\server\share\x`) replaces the base.
+  const dir = absolute ? subDir : subDir ? nodePath.join(base, subDir) : base;
 
   // Explicit `.css`: only the plain-CSS candidate.
   if (file.endsWith(".css")) {
@@ -284,23 +299,23 @@ export function hasUrlScheme(url) {
  * dart's `Uri.resolve` merges: `b` from `virt:x/a` is `virt:x/b`, and `../b`
  * is `virt:/b` (measured against dart-sass 1.109.0 on 2026-12-27).
  */
-function resolveUrl(url, baseHref) {
+export function resolveUrl(url, baseHref) {
   try {
     return new URL(url, baseHref).href;
   } catch {
     const colon = baseHref.indexOf(":");
-    const basePath = baseHref.slice(colon + 1).replace(/[?#].*$/s, "");
-    const merged = url.startsWith("/") ? url : basePath.slice(0, basePath.lastIndexOf("/") + 1) + url;
-    const out = [];
-    for (const seg of merged.split("/")) {
-      if (seg === ".") continue;
-      if (seg !== "..") out.push(seg);
-      else if (out.length) {
-        out.pop();
-        if (!out.length) out.push("");
-      }
+    const scheme = baseHref.slice(0, colon + 1);
+    const rest = baseHref.slice(colon + 1);
+    const baseHasSlash = rest.replace(/[?#].*$/s, "").includes("/");
+    // Resolve via WHATWG URL with a synthetic leading `/` so query, fragment,
+    // trailing slashes on `.`/`..`, and UTF-8 percent-encoding follow RFC 3986.
+    // Keep the `/` only when `url` is root-relative, authority-relative, or a
+    // multi-segment opaque base (`virt:x/a`) collapsed past its first segment.
+    const u = new URL(url, `${scheme}/${rest}`);
+    if (u.host || url.startsWith("/") || (baseHasSlash && u.pathname.indexOf("/", 1) === -1)) {
+      return u.href;
     }
-    return baseHref.slice(0, colon + 1) + out.join("/").replace(/ /g, "%20");
+    return scheme + u.pathname.slice(1) + u.search + u.hash;
   }
 }
 
