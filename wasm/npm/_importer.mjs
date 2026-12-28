@@ -362,8 +362,13 @@ export function makeWalk(resolvers, baseOf, note) {
     const resolved = containing ? resolveUrl(url, containing) : url;
     let cache = relative.get(base);
     if (!cache) relative.set(base, (cache = new Map()));
-    const key = `${fromImport ? 1 : 0}${resolved}`;
-    if (!cache.has(key)) cache.set(key, base.canonicalize(resolved, fromImport, null));
+    const includeContaining = !!(containing && base.usesContaining?.(resolved));
+    const key = includeContaining
+      ? `${fromImport ? 1 : 0}${resolved}\0${containing}`
+      : `${fromImport ? 1 : 0}${resolved}`;
+    if (!cache.has(key)) {
+      cache.set(key, base.canonicalize(resolved, fromImport, includeContaining ? containing : null));
+    }
     return cache.get(key);
   };
 
@@ -430,12 +435,15 @@ const loadMap = (r) => ({
 
 /** Wrap a user `{ canonicalize, load }` dart-sass Importer (`async` = await Promises). */
 function wrapImporter(imp, async) {
-  const nonCanonical = [].concat(imp.nonCanonicalScheme ?? []);
+  const nonCanonical = [].concat(imp.nonCanonicalScheme ?? []).map((s) => String(s).toLowerCase());
+  const usesContaining = (url) =>
+    !hasUrlScheme(url) || nonCanonical.includes(url.slice(0, url.indexOf(":")).toLowerCase());
   return {
+    usesContaining,
     canonicalize(url, fromImport, containingHref) {
       // dart hands over `containingUrl` only where the answer may depend on it:
       // for a relative url, or a scheme the importer declared non-canonical.
-      if (hasUrlScheme(url) && !nonCanonical.includes(url.slice(0, url.indexOf(":")).toLowerCase())) {
+      if (!usesContaining(url)) {
         containingHref = null;
       }
       return settle(imp.canonicalize(url, ctxFor(fromImport, containingHref)), toHref, async);
@@ -463,6 +471,7 @@ function wrapFileImporter(imp, async) {
     return resolved ? canonicalHrefFor(resolved, null) : null;
   };
   return {
+    usesContaining: (url) => !/^file:/i.test(url),
     canonicalize(url, fromImport, containingHref) {
       // A `file:` URL is already the answer `findFileUrl` would give, so dart
       // resolves it on disk without asking.
