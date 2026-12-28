@@ -363,15 +363,19 @@ export function resolveUrl(url, baseHref) {
  * is a plain value unless a resolver returned a thenable.
  */
 export function makeWalk(resolvers, baseOf, note) {
-  // Step 1 answers do not depend on which file asked, so siblings share them,
-  // as they do in dart. Without this, N files importing `~x` from one directory
-  // cost N extra callbacks.
-  const relative = new Map();
+  // Context-independent canonicalize lookups share one memo per resolver (step 1
+  // sibling lookups unless `usesContaining`, and step 2 lookups where
+  // `containingUrl` is absent/unused). Context-sensitive lookups stay uncached.
+  const caches = new Map();
+  const cacheFor = (r) => {
+    let cache = caches.get(r);
+    if (!cache) caches.set(r, (cache = new Map()));
+    return cache;
+  };
   const askBase = (base, url, fromImport, containing) => {
     if (base.relative) return base.relative(url, fromImport, containing);
     const resolved = containing ? resolveUrl(url, containing) : url;
-    let cache = relative.get(base);
-    if (!cache) relative.set(base, (cache = new Map()));
+    const cache = cacheFor(base);
     const includeContaining = !!(containing && base.usesContaining?.(resolved));
     const key = includeContaining
       ? `${fromImport ? 1 : 0}${resolved}\0${containing}`
@@ -392,7 +396,14 @@ export function makeWalk(resolvers, baseOf, note) {
         canon = askBase(r, url, fromImport, containing);
       } else {
         r = resolvers[i];
-        canon = r.canonicalize(url, fromImport, containing);
+        if (r.usesContaining && (!containing || !r.usesContaining(url))) {
+          const cache = cacheFor(r);
+          const key = `${fromImport ? 1 : 0}${url}`;
+          if (!cache.has(key)) cache.set(key, r.canonicalize(url, fromImport, null));
+          canon = cache.get(key);
+        } else {
+          canon = r.canonicalize(url, fromImport, containing);
+        }
       }
       if (isThenable(canon)) {
         return canon.then((c) => {
@@ -448,6 +459,16 @@ function wrapImporter(imp, async) {
   const nonCanonical = [].concat(imp.nonCanonicalScheme ?? []).map((s) => String(s).toLowerCase());
   const usesContaining = (url) =>
     !hasUrlScheme(url) || nonCanonical.includes(url.slice(0, url.indexOf(":")).toLowerCase());
+  const checkCanonical = (url) => (raw) => {
+    const href = toHref(raw);
+    const scheme = href.slice(0, href.indexOf(":")).toLowerCase();
+    if (nonCanonical.includes(scheme)) {
+      throw new Error(
+        `Importer canonicalized ${url} to ${href}, which uses a scheme declared as non-canonical.`,
+      );
+    }
+    return href;
+  };
   return {
     usesContaining,
     canonicalize(url, fromImport, containingHref) {
@@ -456,7 +477,7 @@ function wrapImporter(imp, async) {
       if (!usesContaining(url)) {
         containingHref = null;
       }
-      return settle(imp.canonicalize(url, ctxFor(fromImport, containingHref)), toHref, async);
+      return settle(imp.canonicalize(url, ctxFor(fromImport, containingHref)), checkCanonical(url), async);
     },
     load(canonicalHref) {
       return settle(imp.load(new URL(canonicalHref)), loadMap, async);
