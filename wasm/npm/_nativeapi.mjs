@@ -147,14 +147,29 @@ function makeBridge(options, asyncMode, stringCompile = null) {
       native.bridgeReply(id, -1, 0, `sasso: bridge reply failed to marshal: ${errMessage(e)}`, null, null);
     }
   };
+  const owner = { borrowedSlot: null };
   return (id, kind, a, b, c, buf) => {
-    const token = { active: true, borrowed: 0, waiters: [] };
+    if (kind === 2) {
+      compileScope.run(undefined, () => {
+        try {
+          handlers[2](a, b, c, buf);
+        } catch {
+          // No reply expected for warnings.
+        }
+      });
+      return;
+    }
+    const token = { active: true, owner };
     const endToken = () => {
       if (!token.active) return;
       token.active = false;
-      if (token.borrowed === 0 && token.waiters.length > 0) {
-        for (const w of token.waiters.splice(0)) compileWaiters.push(() => w("top"));
-        drainWaiters();
+      const slot = owner.borrowedSlot;
+      if (slot && slot.token === token && slot.mode === "borrowed") {
+        // An unawaited borrowed compile outlived its callback: the parent is
+        // about to resume, so count the survivor in activeCompiles and keep
+        // the owner's borrow slot occupied until it settles.
+        slot.mode = "promoted";
+        activeCompiles++;
       }
     };
     let out;
@@ -167,7 +182,7 @@ function makeBridge(options, asyncMode, stringCompile = null) {
     }
     if (out === null) {
       endToken();
-      return; // warn
+      return;
     }
     if (isThenable(out)) {
       out.then(
@@ -274,47 +289,53 @@ const compileWaiters = [];
 // or sibling fan-outs stay bounded.
 const compileScope = new AsyncLocalStorage();
 
-function drainWaiters() {
+function dispatch() {
+  // 1. Hand out available normal slots in FIFO order, including to nested
+  //    waiters queued behind a sibling's borrowed slot.
   while (compileWaiters.length > 0 && activeCompiles < maxConcurrent) {
+    const w = compileWaiters.shift();
     activeCompiles++;
-    compileWaiters.shift()();
+    w.resolve({ mode: "top" });
+  }
+  // 2. When normal slots are full, hand any free per-compile borrow slot to
+  //    the first waiting compile whose callback token is still active.
+  for (let i = 0; i < compileWaiters.length; ) {
+    const w = compileWaiters[i];
+    if (w.token && w.token.active && w.token.owner.borrowedSlot === null) {
+      compileWaiters.splice(i, 1);
+      const slot = { mode: "borrowed", owner: w.token.owner, token: w.token };
+      w.token.owner.borrowedSlot = slot;
+      w.resolve(slot);
+    } else {
+      i++;
+    }
   }
 }
 
 async function runQueued(fn) {
-  const parent = compileScope.getStore();
-  let mode;
+  const token = compileScope.getStore() ?? null;
+  let slot;
   if (activeCompiles < maxConcurrent) {
     activeCompiles++;
-    mode = "top";
-  } else if (parent && parent.active) {
-    if (parent.borrowed === 0) {
-      parent.borrowed = 1;
-      mode = "borrowed";
-    } else {
-      mode = await new Promise((resolve) => parent.waiters.push(resolve));
-    }
+    slot = { mode: "top" };
+  } else if (token && token.active && token.owner.borrowedSlot === null) {
+    slot = { mode: "borrowed", owner: token.owner, token };
+    token.owner.borrowedSlot = slot;
   } else {
-    await new Promise((resolve) => compileWaiters.push(resolve));
-    mode = "top";
+    slot = await new Promise((resolve) => compileWaiters.push({ token, resolve }));
   }
   try {
-    return await fn();
+    return await compileScope.run(undefined, fn);
   } finally {
-    if (mode === "borrowed") {
-      if (parent.active && parent.waiters.length > 0) {
-        parent.waiters.shift()("borrowed");
-      } else {
-        parent.borrowed = 0;
-        if (parent.waiters.length > 0) {
-          for (const w of parent.waiters.splice(0)) compileWaiters.push(() => w("top"));
-          drainWaiters();
-        }
-      }
+    if (slot.mode === "borrowed") {
+      if (slot.owner.borrowedSlot === slot) slot.owner.borrowedSlot = null;
+    } else if (slot.mode === "promoted") {
+      if (slot.owner.borrowedSlot === slot) slot.owner.borrowedSlot = null;
+      activeCompiles--;
     } else {
       activeCompiles--;
-      drainWaiters();
     }
+    dispatch();
   }
 }
 
@@ -326,7 +347,7 @@ async function runQueued(fn) {
 function configure(options = {}) {
   if (Number.isFinite(options.asyncInstances)) {
     maxConcurrent = Math.max(1, Math.floor(options.asyncInstances));
-    drainWaiters();
+    dispatch();
   }
 }
 
