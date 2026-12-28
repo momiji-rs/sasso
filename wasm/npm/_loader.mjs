@@ -40,6 +40,7 @@ import {
   makeFsImporter,
   makeWalk,
   hasUrlScheme,
+  isUrlNotDrivePath,
   normalizeImporter,
   syntaxCode,
   syntaxForPath,
@@ -90,7 +91,7 @@ export const info = `dart-sass\t${DART_SASS_COMPAT}\t(sasso ${VERSION})\t[Rust]`
 /** Coerce a path or URL to a `file:` (or other-scheme) URL for `loadedUrls`. */
 function toFileUrl(pathOrUrl) {
   if (pathOrUrl instanceof URL) return pathOrUrl;
-  if (typeof pathOrUrl === "string" && hasUrlScheme(pathOrUrl)) {
+  if (typeof pathOrUrl === "string" && isUrlNotDrivePath(pathOrUrl)) {
     return new URL(pathOrUrl);
   }
   return pathToFileURL(String(pathOrUrl));

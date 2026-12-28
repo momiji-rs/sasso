@@ -448,8 +448,8 @@ fn is_absolute_path(s: &str) -> bool {
     std::path::Path::new(s).is_absolute()
 }
 
-/// Whether a url is absolute, i.e. carries a scheme (RFC 3986). A Windows drive
-/// is not one there. `hasUrlScheme` in wasm/npm/_importer.mjs is the same rule.
+/// Whether a url is absolute, i.e. carries an RFC 3986 scheme.
+/// `hasUrlScheme` in `wasm/npm/_importer.mjs` is the same rule.
 fn has_scheme(url: &str) -> bool {
     let Some((scheme, _)) = url.split_once(':') else {
         return false;
@@ -458,7 +458,6 @@ fn has_scheme(url: &str) -> bool {
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && !(cfg!(windows) && is_absolute_path(url))
 }
 
 /// A containing canonical usable as an fs base: an absolute path as-is, or a

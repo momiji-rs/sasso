@@ -287,9 +287,17 @@ export function makeFsImporter(loadPaths, deps) {
 
 // --- resolution order ------------------------------------------------------
 
-/** Whether `url` is absolute, i.e. carries a scheme. A Windows drive does not count. */
+/** Whether `url` is absolute, i.e. carries an RFC 3986 scheme. */
 export function hasUrlScheme(url) {
-  return /^[a-z][a-z0-9+.-]*:/i.test(url) && !(process.platform === "win32" && /^[a-z]:[\\/]/i.test(url));
+  return /^[a-z][a-z0-9+.-]*:/i.test(url);
+}
+
+/**
+ * Whether `s` is a URL rather than a raw filesystem path (excludes Windows
+ * drive letters like `C:\x`, and `C:/x` on Windows).
+ */
+export function isUrlNotDrivePath(s, win32 = process.platform === "win32") {
+  return hasUrlScheme(s) && !(win32 ? /^[a-z]:[\\/]/i : /^[a-z]:\\/i).test(s);
 }
 
 /**

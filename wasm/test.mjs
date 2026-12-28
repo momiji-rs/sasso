@@ -17,7 +17,13 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as size from "./npm/sasso.mjs";
 import { checkImporterOrder } from "./importer_order.mjs";
 import * as speed from "./npm/sasso.speed.mjs";
-import { canonicalFsPath, splitImportPath, resolveUrl } from "./npm/_importer.mjs";
+import {
+  canonicalFsPath,
+  hasUrlScheme,
+  isUrlNotDrivePath,
+  splitImportPath,
+  resolveUrl,
+} from "./npm/_importer.mjs";
 
 // Every CLI case below is about what `cli.mjs` ITSELF does, so delegation to a
 // release binary is off for all of them and switched back on only by the cases
@@ -602,6 +608,12 @@ await checkImporterOrder("speed", speed);
   ]) {
     assert.equal(resolveUrl(rel, base), want, `resolveUrl(${rel}, ${base})`);
   }
+  assert.equal(hasUrlScheme("v:/d/a"), true, "one-letter scheme is still an RFC 3986 URL scheme");
+  assert.equal(isUrlNotDrivePath("C:\\a\\b.scss", true), false, "Windows backslash drive path is not a URL");
+  assert.equal(isUrlNotDrivePath("C:/a/b.scss", true), false, "Windows forward-slash drive path is not a URL");
+  assert.equal(isUrlNotDrivePath("v:/d/a", false), true, "POSIX keeps one-letter scheme URLs as URLs");
+  assert.equal(isUrlNotDrivePath("file:///C:/a/b.scss", true), true, "file: URL is a URL on Windows");
+
   console.log("ok: splitImportPath (Windows drive/UNC + POSIX) & resolveUrl (opaque URI RFC 3986)");
 }
 
