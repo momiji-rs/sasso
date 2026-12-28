@@ -843,6 +843,34 @@ console.log("ok: unicode — native and wasm render the same ASCII/Unicode gutte
     napi.configure({ asyncInstances: NaN });
     const afterNan = await napi.compileStringAsync(".ok { a: 1; }");
     assert.ok(afterNan.css.includes("a: 1"), "non-finite asyncInstances leaves queue healthy");
+
+    // (p5) Re-entrant compileStringAsync inside an async importer or custom
+    // function does not deadlock even when asyncInstances=1.
+    napi.configure({ asyncInstances: 1 });
+    const reentrantImp = await napi.compileStringAsync('@use "outer";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:outer"),
+          load: async () => {
+            await delay(5);
+            const inner = await napi.compileStringAsync(".inner { x: 1; }");
+            return { contents: inner.css, syntax: "scss" };
+          },
+        },
+      ],
+    });
+    assert.ok(reentrantImp.css.includes("x: 1"), "re-entrant async compile inside async importer settles at cap=1");
+
+    const reentrantFn = await napi.compileStringAsync(".outer { v: nested(); }", {
+      functions: {
+        "nested()": async () => {
+          await delay(5);
+          const inner = await napi.compileStringAsync(".k { y: 2; }");
+          return new napi.SassNumber(inner.css.includes("y: 2") ? 42 : 0);
+        },
+      },
+    });
+    assert.ok(reentrantFn.css.includes("v: 42"), "re-entrant async compile inside async custom function settles at cap=1");
   } finally {
     napi.configure({ asyncInstances: 16 });
   }

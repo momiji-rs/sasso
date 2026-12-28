@@ -4,6 +4,7 @@
 // wasm). Importing this file selects nothing: only `createNativeApi` installs
 // the addon as the Value engine, so an entry that ends up on wasm keeps wasm's.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -149,7 +150,7 @@ function makeBridge(options, asyncMode, stringCompile = null) {
   return (id, kind, a, b, c, buf) => {
     let out;
     try {
-      out = handlers[kind](a, b, c, buf);
+      out = compileScope.run(true, () => handlers[kind](a, b, c, buf));
     } catch (e) {
       reply(id, errReply(e));
       return;
@@ -248,6 +249,9 @@ const defaultCores =
 let maxConcurrent = Math.max(8, Math.min(64, defaultCores * 2));
 let activeCompiles = 0;
 const compileWaiters = [];
+// Marks async-compile callbacks so re-entrant compile*Async calls inside an
+// importer or custom function bypass the queue instead of deadlocking at cap.
+const compileScope = new AsyncLocalStorage();
 
 function drainWaiters() {
   while (compileWaiters.length > 0 && activeCompiles < maxConcurrent) {
@@ -257,6 +261,7 @@ function drainWaiters() {
 }
 
 async function runQueued(fn) {
+  if (compileScope.getStore()) return fn();
   if (activeCompiles < maxConcurrent) {
     activeCompiles++;
   } else {
