@@ -34,6 +34,8 @@ Conformance is tracked separately as a ratchet against the official
   `SASSO_ENGINE=wasm|native` forces the engine for this entry too. An addon of
   another version is refused with a warning. `sasso/native` still throws when
   there is no addon, and `sasso/speed` is still wasm.
+  `configure({ asyncInstances })` now also caps concurrent async compiles on
+  the native addon (default `clamp(2 * cpu cores, 8, 64)`).
 - Target Dart Sass 1.109.0 and sass-spec `bcf90e2b`. The expanded suite
   passes all 14,505 attempted cases and compressed passes 14,503.
   Identifier escapes, keyword arguments, number units, selector escapes
@@ -56,6 +58,9 @@ Conformance is tracked separately as a ratchet against the official
   `containingUrl` is now absent for absolute URLs unless the importer declares
   their scheme in `nonCanonicalScheme`, `findFileUrl` is no longer called for
   `file:` URLs, and `loadPaths` accept absolute paths and `file:` URLs.
+  The `@import` resolution cache also tracks the containing canonical URL and
+  importer owner so stylesheets sharing a directory do not reuse each other's
+  relative imports.
 - `compileString` and `compileStringAsync` honour the `importer` option, which
   was ignored.
 - `compileString` with `sourceMap: true`, a custom importer and no `url` no

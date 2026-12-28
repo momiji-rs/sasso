@@ -126,6 +126,12 @@ export interface ImporterResult {
 export interface Importer {
   canonicalize(url: string, context: CanonicalizeContext): URL | string | null | Promise<URL | string | null>;
   load(canonicalUrl: URL): ImporterResult | null | Promise<ImporterResult | null>;
+  /**
+   * URL scheme(s) that this importer resolves as non-canonical, so
+   * {@link CanonicalizeContext.containingUrl} is still passed when canonicalizing
+   * absolute URLs with these schemes.
+   */
+  nonCanonicalScheme?: string | string[];
 }
 
 /**
