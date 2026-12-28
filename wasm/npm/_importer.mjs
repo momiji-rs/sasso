@@ -306,13 +306,28 @@ export function resolveUrl(url, baseHref) {
     const colon = baseHref.indexOf(":");
     const scheme = baseHref.slice(0, colon + 1);
     const rest = baseHref.slice(colon + 1);
-    const baseHasSlash = rest.replace(/[?#].*$/s, "").includes("/");
+    const basePath = rest.replace(/[?#].*$/s, "");
+    const lastSlash = basePath.lastIndexOf("/");
+    let crossedRoot = false;
+    if (lastSlash >= 0 && !url.startsWith("/")) {
+      let depth = basePath.slice(0, lastSlash).split("/").filter(Boolean).length;
+      const relPath = url.replace(/[?#].*$/s, "");
+      for (const seg of relPath.split("/")) {
+        if (seg === "" || seg === ".") continue;
+        if (seg === "..") {
+          if (depth > 0) depth--;
+          if (depth === 0) crossedRoot = true;
+        } else {
+          depth++;
+        }
+      }
+    }
     // Resolve via WHATWG URL with a synthetic leading `/` so query, fragment,
     // trailing slashes on `.`/`..`, and UTF-8 percent-encoding follow RFC 3986.
     // Keep the `/` only when `url` is root-relative, authority-relative, or a
-    // multi-segment opaque base (`virt:x/a`) collapsed past its first segment.
+    // multi-segment opaque base (`virt:x/a`) crossed past its first segment.
     const u = new URL(url, `${scheme}/${rest}`);
-    if (u.host || url.startsWith("/") || (baseHasSlash && u.pathname.indexOf("/", 1) === -1)) {
+    if (u.host || url.startsWith("/") || crossedRoot) {
       return u.href;
     }
     return scheme + u.pathname.slice(1) + u.search + u.hash;
