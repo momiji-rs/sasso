@@ -12,6 +12,7 @@
   "exports": {
     ".": {
       "types": "./sasso.d.ts",
+      "node": "./sasso.node.mjs",
       "import": "./sasso.mjs",
       "default": "./sasso.mjs"
     },
@@ -51,9 +52,11 @@
     "_exception.mjs",
     "_syntax.mjs",
     "_nativecore.mjs",
+    "_nativeapi.mjs",
     "_cliworker.mjs",
     "cli.mjs",
     "sasso.mjs",
+    "sasso.node.mjs",
     "sasso.speed.mjs",
     "native.mjs",
     "binary.mjs",

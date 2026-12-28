@@ -46,6 +46,8 @@ assert.equal(binEntry.mode & 0o777, 0o755, "the platform tarball records sasso a
 const mainTgz = pack(main);
 assert.ok(mainTgz.files.some((f) => f.path === "binary.mjs"), "the main tarball has no binary.mjs");
 assert.ok(mainTgz.files.some((f) => f.path === "binary.d.ts"), "the main tarball has no binary.d.ts");
+assert.ok(mainTgz.files.some((f) => f.path === "sasso.node.mjs"), "the main tarball has no sasso.node.mjs");
+assert.ok(mainTgz.files.some((f) => f.path === "_nativeapi.mjs"), "the main tarball has no _nativeapi.mjs");
 
 const project = join(work, "project");
 cpSync(join(repo, "bench", "corpus", "gate"), join(project, "corpus"), { recursive: true });
@@ -61,6 +63,13 @@ writeFileSync(
 execFileSync(npm, ["install", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: project, stdio: "inherit" });
 
 const probe = (code) => execFileSync(process.execPath, ["--input-type=module", "-e", code], { cwd: project, encoding: "utf8" });
+const defaultInfo = probe(`import { info } from "sasso"; console.log(info);`).trim();
+assert.match(defaultInfo, /\(sasso-native /, "default import \"sasso\" uses the native addon");
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major > 22 || (major === 22 && minor >= 12)) {
+  const reqInfo = execFileSync(process.execPath, ["-e", `console.log(require("sasso").info);`], { cwd: project, encoding: "utf8" }).trim();
+  assert.match(reqInfo, /\(sasso-native /, "default require(\"sasso\") uses the native addon");
+}
 const bin = probe(`import { binaryPath } from "sasso/binary"; console.log(binaryPath());`).trim();
 assert.equal(bin, join(project, "node_modules", plat.name, "sasso"), "binaryPath() names the installed binary");
 accessSync(bin, constants.X_OK);
@@ -83,5 +92,9 @@ for (const file of ["extend_heavy.scss", "user_functions.scss"]) {
     `import { compile, Logger } from "sasso/native"; process.stdout.write(compile("corpus/${file}", { logger: Logger.silent }).css);`,
   );
   assert.equal(viaBinary.stdout.trimEnd(), viaAddon.trimEnd(), `${file}: binary and addon agree`);
+  const viaDefault = probe(
+    `import { compile, Logger } from "sasso"; process.stdout.write(compile("corpus/${file}", { logger: Logger.silent }).css);`,
+  );
+  assert.equal(viaBinary.stdout.trimEnd(), viaDefault.trimEnd(), `${file}: binary and default entry agree`);
 }
 console.log(`ok: ${plat.name}@${plat.version} installs, and sasso/binary runs ${bin}`);

@@ -1242,8 +1242,10 @@ pub(crate) struct Evaluator<'a> {
     loading_reference: bool,
     has_deferred_css_errors: bool,
     /// Per-compile `@import` cache (dart-sass ImportCache analogue): keyed by
-    /// (url, importing dir), holding (resolved key, syntax, parsed sheet).
-    import_cache: HashMap<(String, Option<Rc<str>>), CachedImport>,
+    /// canonical URL, holding `(resolved key, syntax, parsed sheet, source,
+    /// source_map_url)`. `canonicalize` runs before probing this cache so each
+    /// import resolves against its own owner while equivalent sheets parse once.
+    import_cache: HashMap<String, CachedImport>,
     /// The current file's interned diagnostic id for [`Self::stamp`], or 0
     /// when not yet interned. Every `current_url` assignment resets it.
     current_url_stamp: u32,
@@ -4413,121 +4415,107 @@ impl<'a> Evaluator<'a> {
                     }
                     // (The `[import]` deprecation for this rule was emitted
                     // when its file was parsed: `warn_import_rules`.)
-                    let base = self.current_file_dir.clone();
-                    // Per-compile import cache (dart-sass ImportCache): the
-                    // same URL imported from the same base directory shares
-                    // one resolution + parse; the body still EXECUTES per
-                    // import (Sass semantics). Misses and parse errors are
+                    // Two-phase resolution (dart-sass ImportCache): always
+                    // `canonicalize` first so the containing file's owner
+                    // answers and records ownership, then share the parsed
+                    // sheet by canonical URL while still RE-EXECUTING the body
+                    // per import (Sass semantics). Misses and parse errors are
                     // not cached — they re-error identically.
-                    let cache_key = (path.clone(), base.clone());
-                    let entry = match self.import_cache.get(&cache_key) {
-                        Some(e) => {
-                            if self.is_loading(&e.0) {
+                    let paused = crate::arena::pause();
+                    let phase1 = match importer {
+                        Some(imp) => {
+                            let ctx = CanonicalizeContext {
+                                from_import: true,
+                                containing_url: Some(&self.current_canonical),
+                            };
+                            match imp.canonicalize(path, &ctx) {
+                                Err(e) => return Err(Error::at(e.message, *pos).with_length(*length)),
+                                Ok(None) => None,
+                                Ok(Some(canon)) => Some((canon.as_str().to_string(), canon, imp)),
+                            }
+                        }
+                        None => None,
+                    };
+                    drop(paused);
+                    let entry = match phase1 {
+                        Some((resolved_key, canon, imp)) => {
+                            if self.is_loading(&resolved_key) {
                                 return Err(Error::at("This file is already being loaded.", *pos)
                                     .with_length(*length));
                             }
-                            // A cache hit skips the importer, which is where
-                            // dependency provenance is recorded: keep the rule
-                            // "what a dependency loads is a dependency" here too.
-                            // (Outside the arena scope, like the importer.)
-                            if let Some(deps) = self.options.quiet_deps {
-                                if deps.is_dependency(self.current_path()) {
-                                    let _paused = crate::arena::pause();
-                                    deps.mark(&e.0);
-                                }
-                            }
-                            Some(e.clone())
-                        }
-                        None => {
-                            // Run the caller's importer outside the arena scope
-                            // so any state it caches (paths, sources) outlives
-                            // this compile's arena reset; see the matching note
-                            // in `load_module`.
-                            let paused = crate::arena::pause();
-                            // Two-phase resolution (canonicalize, then load),
-                            // both inside ONE arena pause so the importer's owned
-                            // allocations survive this compile's arena reset.
-                            let resolved = match importer {
-                                Some(imp) => {
-                                    let ctx = CanonicalizeContext {
-                                        from_import: true,
-                                        containing_url: Some(&self.current_canonical),
-                                    };
-                                    match imp.canonicalize(path, &ctx) {
-                                        Err(e) => return Err(Error::at(e.message, *pos).with_length(*length)),
-                                        Ok(None) => None,
-                                        Ok(Some(canon)) => match imp.load(&canon) {
-                                            Err(e) => {
-                                                return Err(Error::at(e.message, *pos).with_length(*length))
-                                            }
-                                            Ok(None) => None,
-                                            Ok(Some(res)) => Some((
-                                                canon.as_str().to_string(),
-                                                res.contents,
-                                                res.syntax,
-                                                res.source_map_url,
-                                            )),
-                                        },
+                            if let Some(e) = self.import_cache.get(&resolved_key).cloned() {
+                                // A cache hit skips `load`, so preserve the
+                                // "what a dependency loads is a dependency"
+                                // provenance rule here too.
+                                if let Some(deps) = self.options.quiet_deps {
+                                    if deps.is_dependency(self.current_path()) {
+                                        let _paused = crate::arena::pause();
+                                        deps.mark(&e.0);
                                     }
                                 }
-                                None => None,
-                            };
-                            drop(paused);
-                            match resolved {
-                                Some((resolved_key, src, syntax, source_map_url)) => {
-                                    if self.is_loading(&resolved_key) {
-                                        return Err(Error::at("This file is already being loaded.", *pos)
-                                            .with_length(*length));
-                                    }
-                                    // A loaded sheet is validated like the
-                                    // entry (a misplaced `@import` in a mixin
-                                    // body is dart's "This at-rule is not
-                                    // allowed here."); plain CSS has nothing
-                                    // to validate.
-                                    let parsed = parse_with_syntax(&src, syntax, self.options.dart_sass_2)
-                                        .and_then(|sheet| {
-                                            if !matches!(syntax, Syntax::Css) {
-                                                validate_declarations(&sheet)?;
+                                Some(e)
+                            } else {
+                                let paused = crate::arena::pause();
+                                let loaded = match imp.load(&canon) {
+                                    Err(e) => return Err(Error::at(e.message, *pos).with_length(*length)),
+                                    Ok(None) => None,
+                                    Ok(Some(res)) => Some((res.contents, res.syntax, res.source_map_url)),
+                                };
+                                drop(paused);
+                                match loaded {
+                                    Some((src, syntax, source_map_url)) => {
+                                        // A loaded sheet is validated like the
+                                        // entry (a misplaced `@import` in a mixin
+                                        // body is dart's "This at-rule is not
+                                        // allowed here."); plain CSS has nothing
+                                        // to validate.
+                                        let parsed =
+                                            parse_with_syntax(&src, syntax, self.options.dart_sass_2)
+                                                .and_then(|sheet| {
+                                                    if !matches!(syntax, Syntax::Css) {
+                                                        validate_declarations(&sheet)?;
+                                                    }
+                                                    Ok(sheet)
+                                                });
+                                        let sheet = match parsed {
+                                            Ok(sheet) => sheet,
+                                            Err(err) => {
+                                                // A parse or validation error names
+                                                // the IMPORTED file: render eagerly
+                                                // under its url/source with an
+                                                // `@import` frame at the URL token
+                                                // (dart: `_mod.scss 3:19  @import`).
+                                                let diag = self.module_diag_url(path, &resolved_key);
+                                                let saved_member =
+                                                    self.enter_call(*pos, *length, Rc::from("@import"));
+                                                let saved_url =
+                                                    std::mem::replace(&mut self.current_url, Rc::from(diag));
+                                                let saved_source = std::mem::replace(
+                                                    &mut self.current_source,
+                                                    Rc::from(src.as_str()),
+                                                );
+                                                let err = self.finalize_error(err);
+                                                self.current_url = saved_url;
+                                                self.current_source = saved_source;
+                                                self.leave_call(saved_member);
+                                                return Err(err);
                                             }
-                                            Ok(sheet)
-                                        });
-                                    let sheet = match parsed {
-                                        Ok(sheet) => sheet,
-                                        Err(err) => {
-                                            // A parse or validation error names
-                                            // the IMPORTED file: render eagerly
-                                            // under its url/source with an
-                                            // `@import` frame at the URL token
-                                            // (dart: `_mod.scss 3:19  @import`).
-                                            let diag = self.module_diag_url(path, &resolved_key);
-                                            let saved_member =
-                                                self.enter_call(*pos, *length, Rc::from("@import"));
-                                            let saved_url =
-                                                std::mem::replace(&mut self.current_url, Rc::from(diag));
-                                            let saved_source = std::mem::replace(
-                                                &mut self.current_source,
-                                                Rc::from(src.as_str()),
-                                            );
-                                            let err = self.finalize_error(err);
-                                            self.current_url = saved_url;
-                                            self.current_source = saved_source;
-                                            self.leave_call(saved_member);
-                                            return Err(err);
-                                        }
-                                    };
-                                    let e = std::rc::Rc::new((
-                                        resolved_key,
-                                        syntax,
-                                        sheet,
-                                        std::rc::Rc::<str>::from(src.as_str()),
-                                        source_map_url,
-                                    ));
-                                    self.import_cache.insert(cache_key, e.clone());
-                                    Some(e)
+                                        };
+                                        let e = std::rc::Rc::new((
+                                            resolved_key.clone(),
+                                            syntax,
+                                            sheet,
+                                            std::rc::Rc::<str>::from(src.as_str()),
+                                            source_map_url,
+                                        ));
+                                        self.import_cache.insert(resolved_key, e.clone());
+                                        Some(e)
+                                    }
+                                    None => None,
                                 }
-                                None => None,
                             }
                         }
+                        None => None,
                     };
                     match entry {
                         Some(entry) => {

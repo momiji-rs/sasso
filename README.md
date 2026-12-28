@@ -160,8 +160,12 @@ the save spread across the polling interval. `--update` delegates to a
 version-matched binary.
 [Watch measurements and event delivery](bench/releases/0.23.2/bindings.md)
 
-**Importing the library** uses size-optimized Wasm for `sasso`, speed-optimized
-Wasm for `sasso/speed`, and the native addon for `sasso/native`. On Lichess's
+**Importing the library** uses the native addon in Node when the install has
+one, falling back to the size-optimized Wasm build on platforms without a
+prebuild (and in non-Node runtimes); `sasso/speed` is the speed-optimized Wasm
+build and `sasso/native` is the explicit native entry that throws when no addon
+is available. `SASSO_ENGINE=wasm|native` forces the choice for the default
+entry as well. On Lichess's
 138 dependency-free entries, the following medians include process startup
 and compressed CSS writes. Sasso 0.23.2 used four workers on four physical
 cores. Dart Sass ran with the same CPU allocation.
@@ -219,6 +223,9 @@ compileString("a { color: #ffffff }", { style: "compressed" }).css; // a{color:#
 
 Works as the `sass` implementation in **webpack/sass-loader** (`implementation:
 require("sasso"), api: "modern"`) and **Vite** (alias `"sass": "npm:sasso"`).
+In Node, `sasso` uses the native addon when the platform package is installed
+and falls back to the size-optimized Wasm build otherwise; browser bundles
+keep the Wasm entry.
 
 ## Library usage
 

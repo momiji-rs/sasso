@@ -11,7 +11,12 @@ export interface Options {
   sourceMapIncludeSources?: boolean;
   /** Filesystem directories searched (in order) when resolving `@use`/`@import`. */
   loadPaths?: string[];
-  /** Custom importers, tried (in order) before the filesystem. **Synchronous only.** */
+  /**
+   * Custom importers. As in dart-sass, a relative url goes first to whatever
+   * loaded the file it is written in (the filesystem, for a file from disk),
+   * then to these in order, then to {@link loadPaths}. The callbacks may be
+   * async under the async compile APIs only.
+   */
   importers?: (Importer | FileImporter)[];
   /**
    * Host-defined Sass functions, keyed by signature (`"pow($base, $exponent)"`).
@@ -86,6 +91,12 @@ export interface StringOptions extends Options {
    * (or other-scheme) URL, as a string or `URL`.
    */
   url?: string | URL;
+  /**
+   * The importer that {@link url} came from: relative urls in `source` are
+   * resolved against `url` and go to it first. Without one, a `file:` url uses
+   * the filesystem. Without a `url` it gets relative urls as written.
+   */
+  importer?: Importer | FileImporter;
   /** The syntax of `source`. Defaults to `"scss"`. */
   syntax?: "scss" | "indented" | "css";
 }
@@ -115,6 +126,12 @@ export interface ImporterResult {
 export interface Importer {
   canonicalize(url: string, context: CanonicalizeContext): URL | string | null | Promise<URL | string | null>;
   load(canonicalUrl: URL): ImporterResult | null | Promise<ImporterResult | null>;
+  /**
+   * URL scheme(s) that this importer resolves as non-canonical, so
+   * {@link CanonicalizeContext.containingUrl} is still passed when canonicalizing
+   * absolute URLs with these schemes.
+   */
+  nonCanonicalScheme?: string | string[];
 }
 
 /**
@@ -152,12 +169,11 @@ export interface ConfigureOptions {
    */
   arenaMiB?: number;
   /**
-   * Maximum number of asyncify engine instances the async APIs
-   * (`compileStringAsync`, `compileAsync`) may run concurrently (default:
-   * `min(4, cpu cores)`). The pool grows lazily — a process that never
-   * overlaps async compiles only ever pays for one instance. Each instance
-   * reserves its own wasm memory (incl. the arena) plus a 1 MiB asyncify
-   * stack. Lowering the cap drops surplus instances as they become idle.
+   * Maximum number of concurrent async compiles (`compileStringAsync`,
+   * `compileAsync`). Defaults to `min(4, cpu cores)` on wasm (each instance
+   * reserves its own wasm memory plus a 1 MiB asyncify stack) and `clamp(2 *
+   * cpu cores, 8, 64)` on the native addon. Raising or lowering the cap wakes
+   * queued waiters or lets active compiles drain naturally.
    */
   asyncInstances?: number;
 }

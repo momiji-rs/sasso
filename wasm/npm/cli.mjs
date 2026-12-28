@@ -93,7 +93,11 @@ async function loadEngine() {
       // and no functions, so the API layer over it would only be loaded to
       // go unused — most of what choosing the engine cost (#272).
       mod = await import("./_nativecore.mjs");
+      const error = mod.loadNative();
+      if (error) throw error;
     } catch (e) {
+      // `mod` is set by now when it was the addon that failed to load.
+      mod = undefined;
       // Through the same coerced string in both places: a `throw null` or a
       // thrown string from anything native.mjs imports has no `.message`, and
       // reading it would replace the load failure with a TypeError.

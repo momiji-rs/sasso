@@ -1,0 +1,442 @@
+{
+  "fileCanonSib": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib",
+    "A?sib in FS/_a.scss"
+  ],
+  "fileCanonSibImport": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a imp =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib imp",
+    "A?sib imp in FS/_a.scss"
+  ],
+  "fileCanonSibLP": [
+    ".lponly{a:lp;} L:FS/_a.scss,FS/lp/_lponly.scss",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/lponly",
+    "A?lponly in FS/_a.scss"
+  ],
+  "virtRel": [
+    ".b{c:d;} L:virt:/d/a,virt:/d/b",
+    "A?virt:a =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/b =>virt:/d/b",
+    "A!virt:/d/b"
+  ],
+  "virtRelSecond": [
+    ".b{c:d;} L:virt:/d/a,virt:/d/b",
+    "A?virt:a",
+    "B?virt:a =>virt:/d/a",
+    "B!virt:/d/a",
+    "B?virt:/d/b =>virt:/d/b",
+    "B!virt:/d/b"
+  ],
+  "virtMissThenOther": [
+    ".w{c:d;} L:virt:/d/a,wirt:b",
+    "A?virt:a",
+    "B?virt:a =>virt:/d/a",
+    "B!virt:/d/a",
+    "B?virt:/d/b",
+    "A?b in virt:/d/a =>wirt:b",
+    "A!wirt:b"
+  ],
+  "opaque": [
+    ".b{c:d;} L:virt:a,virt:b",
+    "A?virt:a =>virt:a",
+    "A!virt:a",
+    "A?virt:b",
+    "A?b in virt:a =>virt:b",
+    "A!virt:b"
+  ],
+  "fsEntryUserAlso": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_sib.scss"
+  ],
+  "fsEntryMissUser": [
+    ".nope{a:user;} L:FS/entry.scss,virt:nope",
+    "A?nope in FS/entry.scss =>virt:nope",
+    "A!virt:nope"
+  ],
+  "path": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_sib.scss"
+  ],
+  "fsNested": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_relsib.scss,FS/_sib.scss"
+  ],
+  "lpNested": [
+    ".lpsib{a:lp;} L:FS/lp/_lprel.scss,FS/lp/_lpsib.scss",
+    "A?lprel"
+  ],
+  "entryImporter": [
+    ".b{c:d;} L:virt:/d/a,virt:/d/b",
+    "E?virt:/d/b =>virt:/d/b",
+    "E!virt:/d/b"
+  ],
+  "entryImporterMiss": [
+    "ERR Can't find stylesheet to import.",
+    "E?FS/sib",
+    "A?sib in FS/entry.scss"
+  ],
+  "entryImporterMiss2": [
+    ".s{a:user;} L:FS/entry.scss,virt:s",
+    "E?FS/sib",
+    "A?sib in FS/entry.scss =>virt:s",
+    "A!virt:s"
+  ],
+  "entryUrlNonFile": [
+    ".w{c:d;} L:virt:/d/a,wirt:b",
+    "A?b in virt:/d/a =>wirt:b",
+    "A!wirt:b"
+  ],
+  "entryFF": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_sib.scss"
+  ],
+  "ffSib": [
+    ".sib{a:fs;} L:FS/_relsib.scss,FS/_sib.scss",
+    "F?~a =>FS/relsib"
+  ],
+  "ffSibUser": [
+    ".sib{a:fs;} L:FS/_relsib.scss,FS/_sib.scss",
+    "A?~a",
+    "F?~a =>FS/relsib"
+  ],
+  "abs": [
+    "ERR Can't find stylesheet to import.",
+    "A?FS/sib"
+  ],
+  "absNoImp": [
+    "ERR Can't find stylesheet to import."
+  ],
+  "absFromFs": [
+    "ERR Can't find stylesheet to import.",
+    "A?FS/relsib"
+  ],
+  "absFromUser": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?FS/sib"
+  ],
+  "dotdot": [
+    ".b{c:d;} L:virt:/d/e/a,virt:/d/b",
+    "A?virt:a =>virt:/d/e/a",
+    "A!virt:/d/e/a",
+    "A?virt:/d/b =>virt:/d/b",
+    "A!virt:/d/b"
+  ],
+  "loadCss": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib",
+    "A?sib in FS/_a.scss"
+  ],
+  "twice": [
+    ".c{a:b;} L:FS/_a.scss,FS/_c.scss,FS/_b.scss",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/~c",
+    "A?~c in FS/_a.scss =>FS/_c.scss",
+    "A!FS/_c.scss",
+    "A?~b =>FS/_b.scss",
+    "A!FS/_b.scss",
+    "A?~c in FS/_b.scss =>FS/_c.scss"
+  ],
+  "sameSrcTwoOwners": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a in FS/entry.scss =>FS/_relsib.scss",
+    "A!FS/_relsib.scss",
+    "A?FS/sib",
+    "A?sib in FS/_relsib.scss"
+  ],
+  "lpAfterUser": [
+    ".lponly{a:lp;} L:virt:/d/a,FS/lp/_lponly.scss",
+    "A?~a =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/lponly",
+    "A?lponly in virt:/d/a"
+  ],
+  "lpVsUser": [
+    ".u{a:b;} L:virt:l",
+    "A?lponly =>virt:l",
+    "A!virt:l"
+  ],
+  "fileCanonVsLP": [
+    ".sib{a:fs;} L:FS/_a.scss,FS/_sib.scss",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib",
+    "A?sib in FS/_a.scss"
+  ],
+  "absLP": [
+    ".sib{a:fs;} L:FS/_sib.scss"
+  ],
+  "absFF": [
+    ".sib{a:fs;} L:FS/_sib.scss"
+  ],
+  "absFFmiss": [
+    "ERR Can't find stylesheet to import."
+  ],
+  "virtFF": [
+    ".sib{a:fs;} L:FS/_sib.scss",
+    "F?virt:zz =>FS/sib"
+  ],
+  "rootPath": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_sib.scss"
+  ],
+  "rootPathLP": [
+    ".sib{a:fs;} L:FS/_sib.scss"
+  ],
+  "rootPathUser": [
+    ".y{a:b;} L:FS/_a.scss,file:///x/y.scss",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?file:///x/y =>file:///x/y.scss",
+    "A!file:///x/y.scss"
+  ],
+  "opaqueSlash": [
+    "ERR Can't find stylesheet to import.",
+    "A?virt:x/y =>virt:x/y",
+    "A!virt:x/y",
+    "A?virt:/b",
+    "A?../b in virt:x/y"
+  ],
+  "opaqueSib": [
+    ".b{c:d;} L:virt:x/y,virt:x/b/c",
+    "A?virt:x/y =>virt:x/y",
+    "A!virt:x/y",
+    "A?virt:x/b/c =>virt:x/b/c",
+    "A!virt:x/b/c"
+  ],
+  "host": [
+    ".b{c:d;} L:virt://h/x/y,virt://h/x/bc",
+    "A?virt://h/x/y =>virt://h/x/y",
+    "A!virt://h/x/y",
+    "A?virt://h/x/b%20c =>virt://h/x/bc",
+    "A!virt://h/x/bc"
+  ],
+  "chain3": [
+    ".c{c:d;} L:virt:/d/a,virt:/d/e/b,virt:/d/e/c",
+    "A?virt:/d/a =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/e/b =>virt:/d/e/b",
+    "A!virt:/d/e/b",
+    "A?virt:/d/e/c =>virt:/d/e/c",
+    "A!virt:/d/e/c"
+  ],
+  "sameSrcImport": [
+    ".u{a:b;}.sib{a:fs;} L:FS/entry.scss,FS/_relsib.scss,virt:s,FS/_sib.scss",
+    "A?~a imp in FS/entry.scss =>FS/_relsib.scss",
+    "A!FS/_relsib.scss",
+    "A?FS/sib imp =>virt:s",
+    "A!virt:s"
+  ],
+  "nonCanon": [
+    ".b{c:d;} L:FS/entry.scss,wirt:b",
+    "A?virt:b in FS/entry.scss =>wirt:b",
+    "A!wirt:b"
+  ],
+  "forward": [
+    "ERR Can't find stylesheet to import.",
+    "A?~a =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib",
+    "A?sib in FS/_a.scss"
+  ],
+  "quiet": [
+    ".b{c:rgb(100%,2%,2%);}.a{b:c;} L:virt:/d/a,virt:/d/b",
+    "A?~a =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/b =>virt:/d/b",
+    "A!virt:/d/b"
+  ],
+  "cssImp": [
+    "ERR Can't find stylesheet to import.",
+    "A?sib in FS/sub/x.scss"
+  ],
+  "virtFFin": [
+    ".sib{a:fs;} L:FS/entry.scss,FS/_sib.scss",
+    "F?virt:zz in FS/entry.scss =>FS/sib"
+  ],
+  "nonCanonArr": [
+    ".b{c:d;} L:FS/entry.scss,wirt:b",
+    "A?virt:b in FS/entry.scss =>wirt:b",
+    "A!wirt:b"
+  ],
+  "absWithUrlLP": [
+    ".sib{a:fs;} L:FS/sub/z.scss,FS/_sib.scss",
+    "A?FS/sib"
+  ],
+  "entryImpSelf": [
+    ".b{c:d;}.s{a:b;} L:FS/entry.scss,virt:/d/b,virt:s",
+    "E?FS/b =>virt:/d/b",
+    "E!virt:/d/b",
+    "E?FS/sib",
+    "A?sib in FS/entry.scss =>virt:s",
+    "A!virt:s"
+  ],
+  "entryImpNested": [
+    ".c{a:b;} L:virt:/d/a,virt:/d/b,virt:/d/c",
+    "E?virt:/d/b =>virt:/d/b",
+    "E!virt:/d/b",
+    "E?virt:/d/c =>virt:/d/c",
+    "E!virt:/d/c"
+  ],
+  "entryFFnested": [
+    ".sib{a:fs;}.lpsib{a:lp;} L:FS/entry.scss,FS/_relsib.scss,FS/_sib.scss,FS/lp/_lprel.scss,FS/lp/_lpsib.scss",
+    "F?~a in FS/entry.scss =>FS/lp/lprel"
+  ],
+  "quietEntry": [
+    ".b{c:rgb(100%,2%,2%);}.d{c:rgb(98%,0%,0%);} L:virt:/d/a,virt:/d/b,wirt:d",
+    "E?virt:/d/b =>virt:/d/b",
+    "E!virt:/d/b",
+    "W Global built-in functions are deprecated and will be removed in Dart Sass 3.0.0.",
+    "W lighten() is deprecated. Suggestions:",
+    "E?virt:/d/~d",
+    "A?~d in virt:/d/a =>wirt:d",
+    "A!wirt:d"
+  ],
+  "quietFs": [
+    ".d{c:rgb(98%,0%,0%);} L:FS/entry.scss,wirt:d",
+    "A?~d in FS/entry.scss =>wirt:d",
+    "A!wirt:d"
+  ],
+  "loopUse": [
+    "ERR Module loop: this module is already being loaded."
+  ],
+  "loopImport": [
+    "ERR This file is already being loaded."
+  ],
+  "loopMixed": [
+    "ERR Module loop: this module is already being loaded."
+  ],
+  "ambRel": [
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
+  ],
+  "ambImport": [
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
+  ],
+  "ambLP": [
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]"
+  ],
+  "ambFF": [
+    "ERR It's not clear which file to import. Found: [_amb.scss,amb.scss]",
+    "F?~a =>FS/amb"
+  ],
+  "ffNotFile": [
+    "ERR The findFileUrl() must return a URL with scheme file://, was \"~a\".",
+    "F?~a =>virt:a"
+  ],
+  "oneLetterScheme": [
+    ".b{c:d;} L:v:/d/a,v:/d/b",
+    "A?v:/d/a =>v:/d/a",
+    "A!v:/d/a",
+    "A?v:/d/b =>v:/d/b",
+    "A!v:/d/b"
+  ],
+  "entryImpNoUrl": [
+    ".b{c:d;} L:virt:b",
+    "E?b =>virt:b",
+    "E!virt:b"
+  ],
+  "entryImpNoUrlMap": [
+    ".b{c:d;}.c{c:d;} L:virt:b,virt:c",
+    "E?b =>virt:b",
+    "E!virt:b",
+    "E?c",
+    "A?c =>virt:c",
+    "A!virt:c"
+  ],
+  "noUrl": [
+    "ERR Can't find stylesheet to import.",
+    "A?sib"
+  ],
+  "importSameDirOwners": [
+    ".u{a:b;}.sib{a:fs;} L:FS/entry.scss,FS/_a.scss,virt:s,FS/_sib.scss",
+    "A?~a imp in FS/entry.scss =>FS/_a.scss",
+    "A!FS/_a.scss",
+    "A?FS/sib imp =>virt:s",
+    "A!virt:s"
+  ],
+  "importTwoVirtOwners": [
+    ".a{x:1;}.b{x:2;} L:virt:/d/a,virt:/d/sibA,virt:/d/b,virt:/d/sibB",
+    "A?a imp =>virt:/d/a",
+    "A!virt:/d/a",
+    "A?virt:/d/sib imp =>virt:/d/sibA",
+    "A!virt:/d/sibA",
+    "A?b imp",
+    "B?b imp =>virt:/d/b",
+    "B!virt:/d/b",
+    "B?virt:/d/sib imp =>virt:/d/sibB",
+    "B!virt:/d/sibB"
+  ],
+  "importSameCanonTwoOwners": [
+    ".u{a:b;}.sib{a:fs;} L:FS/entry.scss,FS/_relsib_imp.scss,virt:s,FS/_sib.scss",
+    "A?~a imp in FS/entry.scss =>FS/_relsib_imp.scss",
+    "A!FS/_relsib_imp.scss",
+    "A?FS/sib imp =>virt:s",
+    "A!virt:s"
+  ],
+  "opaqueQueryFrag": [
+    ".b{c:d;} L:virt:x/a,virt:x/b",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/b?q=x/../y#frag/z =>virt:x/b",
+    "A!virt:x/b"
+  ],
+  "opaqueDotSlash": [
+    ".s{a:1;}.p{a:2;} L:virt:x/a,virt:x/sub/,virt:x/",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/sub/ =>virt:x/sub/",
+    "A!virt:x/sub/",
+    "A?virt:x/ =>virt:x/",
+    "A!virt:x/"
+  ],
+  "opaqueNonAscii": [
+    ".c{a:1;} L:virt:x/a,virt:x/cafe",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:x/caf%C3%A9%20b =>virt:x/cafe",
+    "A!virt:x/cafe"
+  ],
+  "importReplayOwner": [
+    ".va{p:1;}.va{p:1;}.sib2{from:virt;}.va{p:2;} L:FS/entry.scss,FS/_replay_a.scss,virt:s2",
+    "A?~a imp in FS/entry.scss =>FS/_replay_a.scss",
+    "A!FS/_replay_a.scss",
+    "A?~a imp in FS/entry.scss =>FS/_replay_a.scss",
+    "A?FS/sib2 =>virt:s2",
+    "A!virt:s2"
+  ],
+  "opaqueDotDotMulti": [
+    ".bc{x:1;} L:virt:x/a,virt:/b/c",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:/b/c =>virt:/b/c",
+    "A!virt:/b/c"
+  ],
+  "entryImpNonCanon": [
+    ".b{x:1;} L:pkg:a/index,canon:b",
+    "E?pkg:a/b in pkg:a/index =>canon:b",
+    "E!canon:b"
+  ],
+  "opaqueEmptySeg": [
+    ".b{x:1;} L:virt:x//a,virt:x/b",
+    "A?virt:x//a =>virt:x//a",
+    "A!virt:x//a",
+    "A?virt:x/b =>virt:x/b",
+    "A!virt:x/b"
+  ],
+  "importAbsCache": [
+    ".a{x:1;}.a{x:1;} L:FS/entry.scss,virt:a",
+    "A?virt:a imp =>virt:a",
+    "A!virt:a"
+  ],
+  "nonCanonSelf": [
+    "ERR Importer canonicalized virt:a to virt:a, which uses a scheme declared as non-canonical.",
+    "A?virt:a =>virt:a"
+  ]
+}

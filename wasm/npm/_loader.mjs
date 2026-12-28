@@ -38,6 +38,9 @@ import { canonicalFsPath } from "./_realpath.mjs";
 import {
   isThenable,
   makeFsImporter,
+  makeWalk,
+  hasUrlScheme,
+  isUrlNotDrivePath,
   normalizeImporter,
   syntaxCode,
   syntaxForPath,
@@ -88,7 +91,7 @@ export const info = `dart-sass\t${DART_SASS_COMPAT}\t(sasso ${VERSION})\t[Rust]`
 /** Coerce a path or URL to a `file:` (or other-scheme) URL for `loadedUrls`. */
 function toFileUrl(pathOrUrl) {
   if (pathOrUrl instanceof URL) return pathOrUrl;
-  if (typeof pathOrUrl === "string" && /^[a-z][a-z0-9+.-]*:/i.test(pathOrUrl)) {
+  if (typeof pathOrUrl === "string" && isUrlNotDrivePath(pathOrUrl)) {
     return new URL(pathOrUrl);
   }
   return pathToFileURL(String(pathOrUrl));
@@ -147,8 +150,10 @@ function frameLoad(res) {
  * step settles synchronously, becoming a Promise only when a resolver actually
  * returns a thenable. `asyncHostFn` delivers a plain value without an asyncify
  * unwind, so fully-sync chains (loadPaths, sync importers) never suspend.
+ *
+ * `isString`: a string compile, the only kind that can have an `importer`.
  */
-function buildChain(options, async) {
+function buildChain(options, async, isString = false) {
   const userImporters = (options.importers || []).map((i) => normalizeImporter(i, async));
   // dart-sass `quietDeps`: the canonical URLs reached through a load path or a
   // custom importer, plus whatever those load relatively. Filled in as the
@@ -163,69 +168,37 @@ function buildChain(options, async) {
   // A custom importer's stylesheets are dependencies whatever they are named
   // (measured: dart 1.104.1's JS API silences their deprecations under
   // `quietDeps`); the fs importer decides for itself, by load path.
-  const note = (canon, r) => {
+  // What the entry's own importer loads is the entry's side, not a dependency,
+  // unless a dependency asked for it.
+  const entryImporter = isString && options.importer ? normalizeImporter(options.importer, async) : null;
+  const note = (canon, r, containing) => {
     byCanonical.set(canon, r);
-    if (r !== fsImporter) deps.add(canon);
+    if (r === fsImporter) return;
+    if (r !== entryImporter || deps.has(containing)) deps.add(canon);
   };
-  if (async) {
-    // Walk the resolver list synchronously; on the first thenable, switch to
-    // a Promise continuation that resumes the walk where it left off.
-    const walk = (i, url, fromImport, containing) => {
-      for (; i < resolvers.length; i++) {
-        const r = resolvers[i];
-        const canon = r.canonicalize(url, fromImport, containing);
-        if (isThenable(canon)) {
-          return canon.then((c) => {
-            if (c != null) {
-              note(c, r);
-              return c;
-            }
-            return walk(i + 1, url, fromImport, containing);
-          });
-        }
-        if (canon != null) {
-          note(canon, r);
-          return canon;
-        }
-      }
-      return null;
-    };
-    return {
-      loaded,
-      deps,
-      canonicalize(url, fromImport, containing) {
-        return walk(0, url, fromImport, containing);
-      },
-      load(canon) {
-        const r = byCanonical.get(canon);
-        const res = r ? r.load(canon) : null;
-        if (isThenable(res)) {
-          return res.then((v) => {
-            if (v != null) loaded.push(canon);
-            return v;
-          });
-        }
-        if (res != null) loaded.push(canon);
-        return res;
-      },
-    };
-  }
+  if (entryImporter && options.url) byCanonical.set(toFileUrl(options.url).href, entryImporter);
+  // Without an `importer` the entry has no recorded owner; dart gives it the filesystem when its url
+  // is a `file:` one, and no importer of its own otherwise.
+  const baseOf = (containing) =>
+    !containing ? entryImporter : byCanonical.get(containing) ?? (/^file:/i.test(containing) ? fsImporter : null);
+  const walk = makeWalk(resolvers, baseOf, note);
+  // An entry without a `url` still has a name in the engine ("stdin", when a
+  // source map is wanted), which is no containing URL.
+  const canonicalize = (url, fromImport, containing) =>
+    walk(url, fromImport, containing && hasUrlScheme(containing) ? containing : null);
   return {
     loaded,
     deps,
-    canonicalize(url, fromImport, containing) {
-      for (const r of resolvers) {
-        const canon = r.canonicalize(url, fromImport, containing);
-        if (canon != null) {
-          note(canon, r);
-          return canon;
-        }
-      }
-      return null;
-    },
+    canonicalize,
     load(canon) {
       const r = byCanonical.get(canon);
       const res = r ? r.load(canon) : null;
+      if (isThenable(res)) {
+        return res.then((v) => {
+          if (v != null) loaded.push(canon);
+          return v;
+        });
+      }
       if (res != null) loaded.push(canon);
       return res;
     },
@@ -984,7 +957,7 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
     if (typeof source !== "string") {
       throw new TypeError("compileString(source): source must be a string");
     }
-    const chain = buildChain(options, false);
+    const chain = buildChain(options, false, true);
     const instance = syncInstance();
     const callbacks = registerFunctions(instance, options);
     const prevChain = syncChain;
@@ -1043,7 +1016,7 @@ export function makeApi(syncWasmUrl, asyncWasmUrl) {
       if (typeof source !== "string") {
         throw new TypeError("compileStringAsync(source): source must be a string");
       }
-      const chain = buildChain(options, true);
+      const chain = buildChain(options, true, true);
       engine.functions = registerFunctions(engine.ex, options);
       engine.chain = chain;
       engine.logger = options.logger ?? null;

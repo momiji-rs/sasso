@@ -15,8 +15,15 @@ import { join, delimiter } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as size from "./npm/sasso.mjs";
+import { checkImporterOrder } from "./importer_order.mjs";
 import * as speed from "./npm/sasso.speed.mjs";
-import { canonicalFsPath } from "./npm/_importer.mjs";
+import {
+  canonicalFsPath,
+  hasUrlScheme,
+  isUrlNotDrivePath,
+  splitImportPath,
+  resolveUrl,
+} from "./npm/_importer.mjs";
 
 // Every CLI case below is about what `cli.mjs` ITSELF does, so delegation to a
 // release binary is off for all of them and switched back on only by the cases
@@ -430,6 +437,9 @@ for (const [name, mod] of [["size", size], ["speed", speed]]) {
   // (a drifted pair ships prebuilds the loader can never resolve).
   assert.ok(pkg.exports["./native"] && pkg.exports["./native"].import === "./native.mjs", "exports map has ./native");
   assert.ok(shipped.has("native.mjs") && shipped.has("native.d.ts"), "files array ships the native wrapper + types");
+  assert.equal(pkg.exports["."].node, "./sasso.node.mjs", "exports map routes Node's default entry to sasso.node.mjs");
+  assert.ok(shipped.has("sasso.node.mjs"), "files array ships the default Node entry");
+  assert.ok(shipped.has("_nativeapi.mjs"), "files array ships the shared native API factory");
   const genSrc = readFileSync(new URL("../napi/make-platform-package.mjs", import.meta.url), "utf8");
   // Against the loader's actual table rather than a substring of whichever
   // file happens to hold it — the list moved to _addon.mjs when the tests
@@ -448,6 +458,180 @@ for (const [name, mod] of [["size", size], ["speed", speed]]) {
     assert.ok(genSrc.includes(`"${target}"`), `make-platform-package.mjs stages ${target}`);
   }
   console.log("ok: packaging — wasm binaries + speed wiring + sasso/native subpath and platform-target consistency");
+}
+
+// === Importer order, against dart-sass's ===
+await checkImporterOrder("size", size);
+await checkImporterOrder("speed", speed);
+
+// === Default Node entry: native when present, wasm otherwise ===
+//
+// The "." export has a "node" condition so Node resolves the native addon
+// when the install has one without making browser bundles import Node
+// builtins. The probe and fallback are synchronous (no top-level await) so
+// require("sasso") keeps working. Tested through child processes because
+// constructing either API sets the process-global Value engine.
+{
+  const pkgDir = fileURLToPath(new URL("./npm", import.meta.url));
+  const nodeEntry = new URL("./npm/sasso.node.mjs", import.meta.url).href;
+  const baseEnv = { ...process.env };
+  delete baseEnv.SASSO_ENGINE;
+  delete baseEnv.SASSO_NATIVE_BINARY;
+  const run = (code, env = {}) =>
+    spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+      encoding: "utf8",
+      env: { ...baseEnv, ...env },
+      timeout: 60000,
+    });
+  const compileWith = (env) =>
+    run(
+      `const m = await import(${JSON.stringify(nodeEntry)}); console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`,
+      env,
+    );
+  const parse = (r, label) => {
+    assert.equal(r.status, 0, `${label} (stderr: ${r.stderr})`);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1));
+  };
+  const nativeProbe = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `await import(${JSON.stringify(new URL("./npm/native.mjs", import.meta.url).href)});`],
+    {
+      encoding: "utf8",
+      env: baseEnv,
+      timeout: 60000,
+    },
+  );
+  if (nativeProbe.status !== 0) {
+    assert.match(
+      nativeProbe.stderr,
+      /no native binding/,
+      `default node entry: native probe failed unexpectedly (${nativeProbe.stderr.slice(0, 200)})`,
+    );
+  }
+  const nativeAvailable = nativeProbe.status === 0;
+  const expected = size.compileString(".a { b: 1 + 1 }").css;
+
+  const natural = parse(compileWith({}), "default node entry compiles");
+  assert.equal(natural.css, expected, "default node entry produces wasm-identical CSS");
+  if (nativeAvailable) {
+    assert.match(natural.info, /\(sasso-native /, "default node entry uses the native addon when it loads");
+  } else {
+    assert.equal(natural.info, size.info, "default node entry falls back to wasm when no addon is present");
+  }
+
+  const blind = join(root, "no-such-addon.node");
+  const fellBack = parse(compileWith({ SASSO_NATIVE_BINARY: blind }), "default node entry falls back when the addon is unloadable");
+  assert.equal(fellBack.info, size.info, "fallback entry reports the wasm engine");
+  assert.equal(fellBack.css, expected, "fallback entry compiles identically");
+
+  const forcedWasm = parse(compileWith({ SASSO_ENGINE: "wasm" }), "SASSO_ENGINE=wasm forces wasm");
+  assert.equal(forcedWasm.info, size.info, "SASSO_ENGINE=wasm reports the wasm engine");
+  // … and runs no native code: a "binding" that would leave a trace is not loaded.
+  const trap = join(root, "trap.cjs");
+  writeFileSync(trap, 'console.log("ADDON LOADED"); module.exports = {};\n');
+  const untouched = compileWith({ SASSO_ENGINE: "wasm", SASSO_NATIVE_BINARY: trap });
+  assert.doesNotMatch(untouched.stdout, /ADDON LOADED/, "SASSO_ENGINE=wasm never loads the addon");
+  assert.match(compileWith({ SASSO_NATIVE_BINARY: trap }).stdout, /ADDON LOADED/, "… and the trap does fire without it");
+
+  const demanded = compileWith({ SASSO_ENGINE: "native", SASSO_NATIVE_BINARY: blind });
+  assert.notEqual(demanded.status, 0, "SASSO_ENGINE=native with no addon fails loudly");
+  assert.match(demanded.stderr, /no native binding|Cannot find module/, "… naming the missing binding");
+
+  // Falsy throws (`""`, `0`, `false`) from a binding override still record a
+  // truthy Error so fallback and SASSO_ENGINE=native both work as expected.
+  for (const [label, lit] of [["empty string", '""'], ["zero", "0"], ["false", "false"]]) {
+    const falsyTrap = join(root, `falsy-${label.replace(" ", "-")}.cjs`);
+    writeFileSync(falsyTrap, `throw ${lit};\n`);
+    const falsyFallback = parse(compileWith({ SASSO_NATIVE_BINARY: falsyTrap }), `falsy throw (${label}) falls back to wasm`);
+    assert.equal(falsyFallback.info, size.info, `falsy throw (${label}) reports wasm engine`);
+    assert.equal(falsyFallback.css, expected, `falsy throw (${label}) compiles identically`);
+    const falsyDemanded = compileWith({ SASSO_ENGINE: "native", SASSO_NATIVE_BINARY: falsyTrap });
+    assert.notEqual(falsyDemanded.status, 0, `falsy throw (${label}) with SASSO_ENGINE=native fails loudly`);
+  }
+
+  // Package exports: the "node" condition reaches this entry through the
+  // package root, for both ESM import and CJS require (require(esm) is
+  // available from Node 22.12; older Node could never require this ESM-only
+  // package, so the import leg is the only one asserted there).
+  const pkgDirTmp = join(root, "node-entry-pkg");
+  mkdirSync(join(pkgDirTmp, "node_modules"), { recursive: true });
+  symlinkSync(pkgDir, join(pkgDirTmp, "node_modules", "sasso"), process.platform === "win32" ? "junction" : "dir");
+  const viaImport = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import * as m from "sasso"; console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`],
+    { cwd: pkgDirTmp, encoding: "utf8", env: baseEnv, timeout: 60000 },
+  );
+  assert.deepEqual(parse(viaImport, "package root import resolves the node entry"), natural, "package root import matches the node entry");
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major > 22 || (major === 22 && minor >= 12)) {
+    const viaRequire = spawnSync(
+      process.execPath,
+      ["-e", `const m = require("sasso"); console.log(JSON.stringify({ info: m.info, css: m.compileString(".a { b: 1 + 1 }").css }));`],
+      { cwd: pkgDirTmp, encoding: "utf8", env: baseEnv, timeout: 60000 },
+    );
+    assert.deepEqual(parse(viaRequire, "package root require resolves the node entry"), natural, "package root require matches the node entry");
+  }
+
+  console.log("ok: default node entry — native when available, wasm fallback, SASSO_ENGINE, import/require exports");
+}
+
+// === Windows root preservation in splitImportPath & RFC 3986 opaque-base resolveUrl ===
+{
+  assert.deepEqual(splitImportPath("C:\\tokens", true), { absolute: true, subDir: "C:/", file: "tokens" });
+  assert.deepEqual(splitImportPath("C:\\a\\b\\..\\tokens", true), { absolute: true, subDir: "C:/a", file: "tokens" });
+  assert.deepEqual(splitImportPath("\\\\server\\share\\tokens", true), {
+    absolute: true,
+    subDir: "//server/share/",
+    file: "tokens",
+  });
+  assert.deepEqual(splitImportPath("\\\\server\\share\\sub\\tokens", true), {
+    absolute: true,
+    subDir: "//server/share/sub",
+    file: "tokens",
+  });
+  assert.deepEqual(splitImportPath("/sib", false), { absolute: true, subDir: "/", file: "sib" });
+  assert.deepEqual(splitImportPath("/x/y", false), { absolute: true, subDir: "/x", file: "y" });
+  assert.deepEqual(splitImportPath("/../sib", false), { absolute: true, subDir: "/", file: "sib" });
+  assert.deepEqual(splitImportPath("foo/bar/../baz", false), { absolute: false, subDir: "foo", file: "baz" });
+  assert.deepEqual(splitImportPath("../sib", false), { absolute: false, subDir: "..", file: "sib" });
+
+  for (const [base, rel, want] of [
+    ["virt:x/a", "b?q=x/../y#frag/z", "virt:x/b?q=x/../y#frag/z"],
+    ["virt:x/a", "?q=1", "virt:x/a?q=1"],
+    ["virt:x/a", "#frag", "virt:x/a#frag"],
+    ["virt:x/a", "sub/.", "virt:x/sub/"],
+    ["virt:x/a", "sub/..", "virt:x/"],
+    ["virt:x/a", ".", "virt:x/"],
+    ["virt:x/a", "..", "virt:/"],
+    ["virt:x/a", "../b", "virt:/b"],
+    ["virt:x/a", "../b/c", "virt:/b/c"],
+    ["virt:x/y/a", "../../b/c", "virt:/b/c"],
+    ["virt:x/y/a", "../b/c", "virt:x/b/c"],
+    ["virt:a", "../b/c", "virt:b/c"],
+    ["virt:x/a", "../b/c?q=1#f", "virt:/b/c?q=1#f"],
+    ["virt:x/a", "./../b/c", "virt:/b/c"],
+    ["virt:x/a", "d/../../b/c", "virt:/b/c"],
+    ["virt:x//a", "../b", "virt:x/b"],
+    ["virt:x/a", "d//../../b", "virt:x/b"],
+    ["virt:x/a", "d//../b", "virt:x/d/b"],
+    ["virt:x///a", "../b", "virt:x//b"],
+    ["virt:x///a", "../../b", "virt:x/b"],
+    ["virt:x///a", "../../../b", "virt:/b"],
+    ["virt:x/a", "café b", "virt:x/caf%C3%A9%20b"],
+    ["virt:x/y/a", "../b", "virt:x/b"],
+    ["virt:a", "../b", "virt:b"],
+    ["virt:x/a?old=1#oldf", "#newf", "virt:x/a?old=1#newf"],
+    ["virt:x/a", "//h/b", "virt://h/b"],
+  ]) {
+    assert.equal(resolveUrl(rel, base), want, `resolveUrl(${rel}, ${base})`);
+  }
+  assert.equal(hasUrlScheme("v:/d/a"), true, "one-letter scheme is still an RFC 3986 URL scheme");
+  assert.equal(isUrlNotDrivePath("C:\\a\\b.scss", true), false, "Windows backslash drive path is not a URL");
+  assert.equal(isUrlNotDrivePath("C:/a/b.scss", true), false, "Windows forward-slash drive path is not a URL");
+  assert.equal(isUrlNotDrivePath("v:/d/a", false), true, "POSIX keeps one-letter scheme URLs as URLs");
+  assert.equal(isUrlNotDrivePath("file:///C:/a/b.scss", true), true, "file: URL is a URL on Windows");
+
+  console.log("ok: splitImportPath (Windows drive/UNC + POSIX) & resolveUrl (opaque URI RFC 3986)");
 }
 
 // === Phase 3: CLI (bin) smoke test ===
@@ -1130,6 +1314,18 @@ console.log("ok: cli — version/help/stdin/style/file @use/load-path/errors + e
       2,
       "addon: … and not doubled by the fallback warning",
     );
+
+    // The default Node entry makes the same choice as the CLI: wasm, and a
+    // warning that names the package to fix.
+    const nodeUrl = new URL("./npm/sasso.node.mjs", import.meta.url).href;
+    const viaEntry = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(nodeUrl)}); console.log(m.info)`],
+      { encoding: "utf8", env: withPath() },
+    );
+    assert.equal(viaEntry.status, 0, `addon: the default entry survives a skewed addon (${viaEntry.stderr})`);
+    assert.equal(viaEntry.stdout.trim(), size.info, "addon: … on the wasm engine");
+    assert.match(viaEntry.stderr, /SASSO_ADDON_VERSION_MISMATCH.*sasso-native-/, "addon: … and warns about it");
 
     // And `--engine` calls it a refusal rather than an unexplained miss, which
     // is the difference between "reinstall" and "unpin the platform package".

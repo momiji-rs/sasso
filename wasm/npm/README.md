@@ -5,9 +5,9 @@
 WebAssembly module: no wasm-bindgen, one small `.wasm` plus a hand-written
 loader, and it is all you need — nothing here requires a native build step. On
 macOS and Linux it additionally pulls a prebuilt **native addon**
-(`sasso-native-<platform>`) as an `optionalDependency`; the `sasso` command
-uses it when it is there, and importing the library reaches it through the
-`"sasso/native"` subpath. Both produce byte-identical output. It mirrors the
+(`sasso-native-<platform>`) as an `optionalDependency`; in Node, both the
+`sasso` command and `import "sasso"` use it when it is there and run on wasm
+when it is not. Both produce byte-identical output. It mirrors the
 **dart-sass *modern* JS API**, so it's a drop-in for the
 [`sass`](https://www.npmjs.com/package/sass) npm package in build tools.
 
@@ -54,7 +54,11 @@ interface CompileResult { css: string; loadedUrls: URL[]; sourceMap?: object }
 - **Imports.** `@use` / `@forward` / `@import` resolve via `loadPaths`, relative
   paths (against `url` / the `compile(path)` file), and custom `importers` —
   dart-sass *modern* `Importer` (`{ canonicalize, load }`) and `FileImporter`
-  (`{ findFileUrl }`). All loaded URLs are reported in `loadedUrls`.
+  (`{ findFileUrl }`). The order is dart-sass's: a relative URL goes first to
+  whatever loaded the file it is written in (the disk for a file from disk, and
+  for an importer's file only that importer, with the URL already resolved),
+  then to `importers`, then to `loadPaths`. `compileString`'s `importer` names
+  the importer of the entry itself. All loaded URLs are reported in `loadedUrls`.
 - A Sass error throws an `Exception` (an `Error` subclass with `name ===
   "Exception"`, the raw `sassMessage`, and a `span` — `{ url, start, end }`).
 - **Warnings.** `@warn` / `@debug` / deprecation warnings print to stderr by
@@ -114,11 +118,15 @@ compileString(`@use "virtual:colors" as c; .a { color: c.$brand; }`, {
 
 Since 0.8.0, concurrent `compileStringAsync` / `compileAsync` calls no longer
 queue behind one another: while one compile awaits an asynchronous importer,
-others run on their own engine instances. A pool of asyncify instances grows
+others run concurrently.
+
+On the **native addon**, each async compile runs on its own OS thread, capped
+at `2 × cpu cores` (clamped to `8..64`) so large bundler fan-outs do not spawn
+unbounded threads. On the **wasm engine**, a pool of asyncify instances grows
 lazily up to `min(4, cpu cores)` — a process that never overlaps async compiles
-only ever pays for one instance. Each extra instance reserves its own wasm
-memory (including the arena) plus a 1 MiB asyncify stack; tune or pin the cap
-with `configure()`:
+only ever pays for one instance, and each extra instance reserves its own wasm
+memory (including the arena) plus a 1 MiB asyncify stack. Tune or pin the
+concurrency cap on either engine with `configure()`:
 
 ```js
 import { configure } from "sasso";
@@ -263,9 +271,12 @@ the engine that is supposed to run; and for an addon refused over a version
 mismatch, which says so already and names the fix. `sasso --engine` answers
 whatever the flags say.
 
-Importing the library selects nothing: `"sasso"` is always the size-optimised
-wasm build and ignores `SASSO_ENGINE`, and the addon is the `"sasso/native"`
-subpath below.
+Importing the library uses the native addon in Node when the platform package
+is installed, falling back to the size-optimised wasm build when it is not;
+`SASSO_ENGINE=wasm|native` forces the choice. Non-Node runtimes and browser
+bundles resolve the wasm build through the package's export conditions. The
+addon is also always available explicitly as the `"sasso/native"` subpath
+below.
 
 An `<in>:<out>` pair may name **directories**: every `.scss`/`.sass`/`.css` file
 under `<in>` that is not a partial compiles to the matching path under `<out>`,
@@ -290,11 +301,14 @@ import { compileString, compileStringAsync } from "sasso/native";
 - **Zero extra install steps.** Prebuilt binaries ship as `optionalDependencies`
   (`sasso-native-<platform>`); npm fetches only the one matching your machine.
   Prebuilt platforms: macOS arm64/x64, Linux x64/arm64 (glibc).
-- On an unsupported platform the import throws a clear error — the wasm entries
-  (`sasso`, `sasso/speed`) work everywhere and remain the zero-surprise default.
-- `configure()` is accepted but a no-op here (`asyncInstances`/`arenaMiB` are
-  wasm-engine knobs); a repo checkout can also point `SASSO_NATIVE_BINARY` at a
-  locally built binary.
+- On an unsupported platform this explicit `sasso/native` import throws a clear
+  error; the default `sasso` entry in Node probes for the addon and falls back
+  to the wasm build when it is absent, and `sasso/speed` (plus browser bundles)
+  remains wasm.
+- `configure({ asyncInstances })` caps concurrent native async compiles (default
+  `2 × cpu cores`, clamped to `8..64`), matching the wasm engine knob; `arenaMiB`
+  is wasm-only and ignored here. A repo checkout can also point
+  `SASSO_NATIVE_BINARY` at a locally built binary.
 
 ```js
 // webpack / sass-loader
@@ -303,13 +317,14 @@ import { compileString, compileStringAsync } from "sasso/native";
 
 ## Two builds: size vs speed
 
-The default import is the **size-optimized** build (~350 KB gzip sync + ~580 KB
-gzip async module). For ~2× compile throughput on larger modules, import the
-**speed-optimized** build instead — same API, same output:
+The wasm fallback for `sasso` is the **size-optimized** build (~350 KB gzip sync
++ ~580 KB gzip async module); in Node with a prebuilt addon, `sasso` uses the
+native addon instead (see above). For ~2× compile throughput over the wasm
+builds, import the **speed-optimized** build — same API, same output:
 
 ```js
-import { compileString } from "sasso";        // default: smallest modules
-import { compileString } from "sasso/speed";  // ~2x faster, larger modules
+import { compileString } from "sasso";        // Node: native addon when present; else smallest wasm
+import { compileString } from "sasso/speed";  // ~2x faster wasm (larger modules)
 ```
 
 Since 0.8.0 the speed entry's **async** APIs also run a speed-optimized

@@ -24,6 +24,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 
 import * as napi from "./npm/index.mjs";
 import * as wasm from "../wasm/npm/sasso.mjs";
+import { checkImporterOrder } from "../wasm/importer_order.mjs";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -141,7 +142,7 @@ writeFileSync(join(root, "fi.scss"), "$s: 10px;\n");
   assert.ok(rs.loadedUrls.every((u) => u.protocol === "file:"), "fs loadedUrls are file: URLs");
 }
 
-// (b) user importer precedence over fs + containing URL delivery.
+// (b) user importers after the containing file's own directory + containing URL delivery.
 {
   const seen = [];
   const imp = {
@@ -153,12 +154,19 @@ writeFileSync(join(root, "fi.scss"), "$s: 10px;\n");
   };
   const r = await napi.compileAsync(join(root, "entry.scss"), { importers: [imp] });
   assert.ok(r.css.includes(".top"), "compile succeeds with a missing-everything importer in front");
-  assert.ok(seen.some(([u]) => u === "sub/inner"), "user importer consulted BEFORE native fs");
+  assert.deepEqual(seen, [], "a file's own siblings on disk never reach a user importer (as in dart-sass)");
+  await assert.rejects(
+    napi.compileStringAsync('@use "nowhere";', { url: pathToFileURL(join(root, "entry.scss")), importers: [imp] }),
+  );
+  assert.deepEqual(seen.map(([u]) => u), ["nowhere"], "a relative url that misses on disk does");
   assert.ok(seen.every(([, p]) => p === null || p === "file:"), "containing urls arrive as file: URLs");
   const r2 = await napi.compileStringAsync('@use "virtual";', { importers: [imp] });
   assert.ok(r2.css.includes(".v"), "user importer hit resolves");
   assert.deepEqual(r2.loadedUrls.map((u) => u.href), ["custom:v"], "user canonical in loadedUrls");
 }
+
+// (b2) The whole order, against dart-sass's.
+await checkImporterOrder("native", napi);
 
 // (c) FileImporter (findFileUrl) sync + async.
 {
@@ -747,6 +755,421 @@ console.log("ok: addon pairing — a skewed addon is refused where an addon exis
 }
 
 console.log("ok: unicode — native and wasm render the same ASCII/Unicode gutters");
+
+// (p) Native async concurrency cap (`configure({ asyncInstances })`) and
+// Promise-based rejection for setup errors.
+{
+  // (p1) Setup errors reject the returned Promise rather than throwing synchronously.
+  for (const [label, call] of [
+    ["non-string source", () => napi.compileStringAsync(123)],
+    ["invalid url", () => napi.compileStringAsync("a{b:1}", { url: "http://[bad" })],
+    ["invalid importers", () => napi.compileStringAsync("a{b:1}", { importers: [{}] })],
+    ["invalid entry importer", () => napi.compileStringAsync("a{b:1}", { importer: {} })],
+    ["compileAsync missing file", () => napi.compileAsync(join(root, "does-not-exist.scss"))],
+    ["compileAsync invalid importers", () => napi.compileAsync(join(root, "entry.scss"), { importers: [{}] })],
+  ]) {
+    let p;
+    assert.doesNotThrow(() => {
+      p = call();
+    }, `async setup (${label}) returns a Promise without throwing synchronously`);
+    assert.ok(p && typeof p.then === "function", `async setup (${label}) returns a thenable`);
+    await assert.rejects(p, `async setup (${label}) rejects the returned Promise`);
+  }
+
+  // (p2) `configure({ asyncInstances: 1 })` serializes overlapping async compiles,
+  // and raising the cap wakes queued waiters.
+  try {
+    napi.configure({ asyncInstances: 1 });
+    let releaseFirst;
+    let secondStarted = false;
+    const first = napi.compileStringAsync('@use "wait";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:wait"),
+          load: () => new Promise((r) => {
+            releaseFirst = () => r({ contents: ".w { a: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    const second = napi.compileStringAsync('@use "fast";', {
+      importers: [
+        {
+          canonicalize: () => {
+            secondStarted = true;
+            return new URL("virt:fast");
+          },
+          load: () => ({ contents: ".f { a: 2; }", syntax: "scss" }),
+        },
+      ],
+    });
+    await delay(20);
+    assert.equal(secondStarted, false, "asyncInstances=1 queues a second compile while the first is active");
+    napi.configure({ asyncInstances: 2 });
+    const r2 = await second;
+    assert.equal(secondStarted, true, "raising asyncInstances wakes the queued waiter");
+    assert.ok(r2.css.includes(".f"), "second compile succeeds once woken");
+    releaseFirst();
+    const r1 = await first;
+    assert.ok(r1.css.includes(".w"), "first compile completes");
+
+    // (p3) Fan-out concurrency cap is respected across 24 overlapping compiles.
+    napi.configure({ asyncInstances: 4 });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fanOut = await Promise.all(
+      Array.from({ length: 24 }, (_, idx) =>
+        napi.compileStringAsync(`@use "m${idx}";`, {
+          importers: [
+            {
+              canonicalize: (u) => new URL(`virt:${u}`),
+              load: async () => {
+                inFlight++;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await delay(10);
+                inFlight--;
+                return { contents: `.m${idx} { v: ${idx}; }`, syntax: "scss" };
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    assert.ok(maxInFlight <= 4, `fan-out maxInFlight=${maxInFlight} stayed within asyncInstances=4`);
+    assert.ok(maxInFlight >= 2, `fan-out actually ran concurrently (maxInFlight=${maxInFlight})`);
+    assert.equal(fanOut.length, 24, "all 24 fan-out compiles succeeded");
+
+    // (p4) Non-finite asyncInstances does not freeze the queue.
+    napi.configure({ asyncInstances: NaN });
+    const afterNan = await napi.compileStringAsync(".ok { a: 1; }");
+    assert.ok(afterNan.css.includes("a: 1"), "non-finite asyncInstances leaves queue healthy");
+
+    // (p5) Re-entrant compileStringAsync inside an async importer or custom
+    // function does not deadlock even when asyncInstances=1.
+    napi.configure({ asyncInstances: 1 });
+    const reentrantImp = await napi.compileStringAsync('@use "outer";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:outer"),
+          load: async () => {
+            await delay(5);
+            const inner = await napi.compileStringAsync(".inner { x: 1; }");
+            return { contents: inner.css, syntax: "scss" };
+          },
+        },
+      ],
+    });
+    assert.ok(reentrantImp.css.includes("x: 1"), "re-entrant async compile inside async importer settles at cap=1");
+
+    const reentrantFn = await napi.compileStringAsync(".outer { v: nested(); }", {
+      functions: {
+        "nested()": async () => {
+          await delay(5);
+          const inner = await napi.compileStringAsync(".k { y: 2; }");
+          return new napi.SassNumber(inner.css.includes("y: 2") ? 42 : 0);
+        },
+      },
+    });
+    assert.ok(reentrantFn.css.includes("v: 42"), "re-entrant async compile inside async custom function settles at cap=1");
+
+    // (p6) Sibling compiles spawned inside one callback stay bounded (1 borrowed
+    // slot at a time when cap=1), and a detached timer outliving the callback
+    // queues behind active compiles instead of bypassing the cap.
+    let timerCompileDone = false;
+    let timerPromise;
+    const boundedReentry = await napi.compileStringAsync('@use "fan";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:fan"),
+          load: async () => {
+            let nestedInFlight = 0;
+            let maxNestedInFlight = 0;
+            await Promise.all(
+              Array.from({ length: 6 }, (_, i) =>
+                napi.compileStringAsync(`@use "s${i}";`, {
+                  importers: [
+                    {
+                      canonicalize: (u) => new URL(`virt:${u}`),
+                      load: async () => {
+                        nestedInFlight++;
+                        maxNestedInFlight = Math.max(maxNestedInFlight, nestedInFlight);
+                        await delay(5);
+                        nestedInFlight--;
+                        return { contents: `.s${i} { v: ${i}; }`, syntax: "scss" };
+                      },
+                    },
+                  ],
+                }),
+              ),
+            );
+            assert.equal(maxNestedInFlight, 1, "sibling re-entrant compiles serialize to 1 borrowed slot at cap=1");
+            timerPromise = new Promise((resolve) => {
+              setTimeout(() => {
+                resolve(
+                  napi.compileStringAsync(".detached { d: 1; }").then((res) => {
+                    timerCompileDone = true;
+                    return res;
+                  }),
+                );
+              }, 15);
+            });
+            return { contents: ".fan { ok: 1; }", syntax: "scss" };
+          },
+        },
+      ],
+    });
+    assert.ok(boundedReentry.css.includes("ok: 1"), "parent compile finishes");
+
+    // Hold the single slot across the timer firing so we prove the detached timer
+    // respects the queue instead of bypassing it via inherited AsyncLocalStorage.
+    let releaseBlocker;
+    const blocker = napi.compileStringAsync('@use "block";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:block"),
+          load: () => new Promise((r) => {
+            releaseBlocker = () => r({ contents: ".blk { b: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    await delay(30);
+    assert.equal(timerCompileDone, false, "detached timer from finished callback queues behind active compile");
+    releaseBlocker();
+    await blocker;
+    const timerRes = await timerPromise;
+    assert.ok(timerRes.css.includes("d: 1"), "detached timer compile completes once slot frees");
+
+    // (p7) Queued compileAsync defers reading the entry file until a slot opens.
+    let releaseHolder;
+    const deferredPath = join(root, "deferred-read.scss");
+    rmSync(deferredPath, { force: true });
+    const holder = napi.compileStringAsync('@use "hold";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:hold"),
+          load: () => new Promise((r) => {
+            releaseHolder = () => r({ contents: ".h { a: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    const queuedFile = napi.compileAsync(deferredPath);
+    await delay(15);
+    writeFileSync(deferredPath, ".deferred { ok: 1; }\n");
+    releaseHolder();
+    await holder;
+    const queuedRes = await queuedFile;
+    assert.ok(queuedRes.css.includes("ok: 1"), "compileAsync reads entry file only after acquiring its slot");
+
+    // (p8) Surviving unawaited borrowed compiles stay counted against the cap.
+    napi.configure({ asyncInstances: 1 });
+    {
+      let releaseC1;
+      const c1Gate = new Promise((r) => (releaseC1 = r));
+      let signalC1Started;
+      const c1Started = new Promise((r) => (signalC1Started = r));
+      let c1Promise;
+      const p1 = await napi.compileStringAsync('@use "p1";', {
+        importers: [
+          {
+            canonicalize: () => new URL("virt:p1"),
+            load: () => {
+              c1Promise = napi.compileStringAsync('@use "c1";', {
+                importers: [
+                  {
+                    canonicalize: () => new URL("virt:c1"),
+                    load: async () => {
+                      signalC1Started();
+                      await c1Gate;
+                      return { contents: ".c1 { a: 1; }", syntax: "scss" };
+                    },
+                  },
+                ],
+              });
+              return { contents: ".p1 { a: 1; }", syntax: "scss" };
+            },
+          },
+        ],
+      });
+      assert.ok(p1.css.includes("a: 1"), "parent compile finishes while unawaited child continues");
+      await c1Started;
+      let p2Done = false;
+      const p2 = napi.compileStringAsync(".p2 { b: 2; }").then((r) => {
+        p2Done = true;
+        return r;
+      });
+      await delay(20);
+      assert.equal(p2Done, false, "surviving unawaited child occupies slot at asyncInstances=1");
+      releaseC1();
+      const [c1Res, p2Res] = await Promise.all([c1Promise, p2]);
+      assert.ok(c1Res.css.includes(".c1") && p2Res.css.includes(".p2"), "unawaited child and queued compile both succeed");
+    }
+
+    {
+      const children = [];
+      let childInFlight = 0;
+      let maxChildInFlight = 0;
+      const parentMulti = await napi.compileStringAsync('@use "u0"; @use "u1"; @use "u2"; @use "u3";', {
+        importers: [
+          {
+            canonicalize: (u) => new URL(`virt:${u}`),
+            load: () => {
+              children.push(
+                napi.compileStringAsync('@use "leaf";', {
+                  importers: [
+                    {
+                      canonicalize: () => new URL("virt:leaf"),
+                      load: async () => {
+                        childInFlight++;
+                        maxChildInFlight = Math.max(maxChildInFlight, childInFlight);
+                        await delay(10);
+                        childInFlight--;
+                        return { contents: ".leaf { c: 1; }", syntax: "scss" };
+                      },
+                    },
+                  ],
+                }),
+              );
+              return { contents: ".u { a: 1; }", syntax: "scss" };
+            },
+          },
+        ],
+      });
+      assert.ok(parentMulti.css.includes(".u"), "parent with 4 unawaited-child callbacks completes");
+      await Promise.all(children);
+      assert.equal(children.length, 4, "all 4 unawaited children ran");
+      assert.equal(maxChildInFlight, 1, "repeated callbacks do not fan out surviving borrows past cap=1");
+    }
+
+    {
+      let releaseWarnGate;
+      const warnGate = new Promise((r) => (releaseWarnGate = r));
+      let warnChildDone = false;
+      let warnChild;
+      const warnParent = napi.compileStringAsync('@warn "from-warn"; .wg { x: gate(); }', {
+        logger: {
+          warn: () => {
+            warnChild = napi.compileStringAsync(".wchild { x: 1; }").then((r) => {
+              warnChildDone = true;
+              return r;
+            });
+          },
+        },
+        functions: {
+          "gate()": async () => {
+            await warnGate;
+            return new napi.SassNumber(1);
+          },
+        },
+      });
+      await delay(20);
+      assert.ok(warnChild, "warn callback started compile");
+      assert.equal(warnChildDone, false, "fire-and-forget logger.warn callback cannot borrow a slot");
+      releaseWarnGate();
+      const [warnParentRes, warnChildRes] = await Promise.all([warnParent, warnChild]);
+      assert.ok(warnParentRes.css.includes(".wg") && warnChildRes.css.includes(".wchild"), "warn parent and child complete");
+    }
+
+    // (p9) Nested compiles queued behind a borrowed slot wake when normal capacity opens.
+    napi.configure({ asyncInstances: 2 });
+    {
+      let releaseA;
+      const aGate = new Promise((r) => (releaseA = r));
+      let signalAStarted;
+      const aStarted = new Promise((r) => (signalAStarted = r));
+      let resolveC;
+      const cDone = new Promise((r) => (resolveC = r));
+      const nestedWake = await napi.compileStringAsync('@use "wake";', {
+        importers: [
+          {
+            canonicalize: () => new URL("virt:wake"),
+            load: async () => {
+              const A = napi.compileStringAsync('@use "na";', {
+                importers: [
+                  {
+                    canonicalize: () => new URL("virt:na"),
+                    load: async () => {
+                      signalAStarted();
+                      await aGate;
+                      return { contents: ".na { v: 1; }", syntax: "scss" };
+                    },
+                  },
+                ],
+              });
+              await aStarted;
+              const B = napi.compileStringAsync('@use "nb";', {
+                importers: [
+                  {
+                    canonicalize: () => new URL("virt:nb"),
+                    load: async () => {
+                      await cDone;
+                      return { contents: ".nb { v: 2; }", syntax: "scss" };
+                    },
+                  },
+                ],
+              });
+              const C = napi.compileStringAsync(".nc { v: 3; }").then((r) => {
+                resolveC();
+                return r;
+              });
+              await delay(10);
+              releaseA();
+              const [ra, rb, rc] = await Promise.all([A, B, C]);
+              assert.ok(ra.css.includes(".na") && rb.css.includes(".nb") && rc.css.includes(".nc"));
+              return { contents: ".wake { ok: 1; }", syntax: "scss" };
+            },
+          },
+        ],
+      });
+      assert.ok(nestedWake.css.includes(".wake"), "freed normal slot wakes nested waiter queued behind borrowed slot");
+    }
+
+    napi.configure({ asyncInstances: 1 });
+    {
+      let signalBStarted;
+      const bStarted = new Promise((r) => (signalBStarted = r));
+      let resolveC2;
+      const c2Done = new Promise((r) => (resolveC2 = r));
+      const raisedWake = await napi.compileStringAsync('@use "raise";', {
+        importers: [
+          {
+            canonicalize: () => new URL("virt:raise"),
+            load: async () => {
+              const B = napi.compileStringAsync('@use "rb";', {
+                importers: [
+                  {
+                    canonicalize: () => new URL("virt:rb"),
+                    load: async () => {
+                      signalBStarted();
+                      await c2Done;
+                      return { contents: ".rb { v: 2; }", syntax: "scss" };
+                    },
+                  },
+                ],
+              });
+              const C = napi.compileStringAsync(".rc { v: 3; }").then((r) => {
+                resolveC2();
+                return r;
+              });
+              await bStarted;
+              await delay(5);
+              napi.configure({ asyncInstances: 2 });
+              const [rb, rc] = await Promise.all([B, C]);
+              assert.ok(rb.css.includes(".rb") && rc.css.includes(".rc"));
+              return { contents: ".raise { ok: 1; }", syntax: "scss" };
+            },
+          },
+        ],
+      });
+      assert.ok(raisedWake.css.includes(".raise"), "configure({ asyncInstances }) wakes nested waiter queued behind borrowed slot");
+    }
+  } finally {
+    napi.configure({ asyncInstances: 16 });
+  }
+}
+
+console.log("ok: native async concurrency — queue cap, waiter wakeup, fan-out, and Promise rejections");
 
 console.log("ok: behavior guards — importers, errors, logger, functions, isolation, overlap, re-entrancy, valueOp");
 
