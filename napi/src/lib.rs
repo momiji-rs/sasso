@@ -350,7 +350,7 @@ impl<'a> NapiChain<'a> {
         let containing = owned.or_else(|| {
             ctx.containing_url
                 .map(|c| c.as_str())
-                .filter(|s| is_absolute_path(s) || s.contains(':'))
+                .filter(|s| is_absolute_path(s) || has_scheme(s))
                 .map(String::from)
         });
         let reply = match &self.user {
@@ -496,7 +496,8 @@ impl Importer for NapiChain<'_> {
         .map(CanonicalUrl::new);
         // 1. A file from disk finds its siblings before any user importer is
         //    asked. (Without user importers step 3 does the same lookup.)
-        if let (Some(base), false) = (&fs_base, matches!(self.user, UserBridge::None)) {
+        let checked_beside = fs_base.is_some() && !matches!(self.user, UserBridge::None);
+        if let (Some(base), true) = (&fs_base, checked_beside) {
             let fs_ctx = CanonicalizeContext {
                 from_import: ctx.from_import,
                 containing_url: Some(base),
@@ -535,9 +536,9 @@ impl Importer for NapiChain<'_> {
         }
         // 3. Native fs. The core FsImporter unconditionally searches the
         //    containing dir (or CWD!) first, so gate it: with a real fs base
-        //    (absolute path or file: URL container) use it directly; without
-        //    one, search ONLY the load paths — the wasm JS chain never falls
-        //    back to the CWD, and neither may we. A load path also answers an
+        //    that step 1 did not already check, use `self.fs` directly;
+        //    otherwise search ONLY the load paths — never re-stat the containing
+        //    directory and never fall back to CWD. A load path also answers an
         //    absolute `file:` URL, and no other scheme.
         let file_path = file_url_to_path(url);
         let url = match &file_path {
@@ -545,6 +546,7 @@ impl Importer for NapiChain<'_> {
             None if absolute => return Ok(None),
             None => url,
         };
+        let fs_base = if checked_beside { None } else { fs_base };
         let canon = match fs_base {
             Some(containing) => {
                 let fs_ctx = CanonicalizeContext {
@@ -560,7 +562,8 @@ impl Importer for NapiChain<'_> {
                 // which keeps the CWD base out of the search order.
                 let mut found = None;
                 for lp in &self.load_paths {
-                    let fake = CanonicalUrl::new(format!("{}/x", lp));
+                    let fake =
+                        CanonicalUrl::new(std::path::Path::new(lp).join("x").to_string_lossy().into_owned());
                     let one = FsImporter::new(Vec::new());
                     let fs_ctx = CanonicalizeContext {
                         from_import: ctx.from_import,
