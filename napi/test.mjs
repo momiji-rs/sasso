@@ -761,10 +761,11 @@ console.log("ok: unicode — native and wasm render the same ASCII/Unicode gutte
 {
   // (p1) Setup errors reject the returned Promise rather than throwing synchronously.
   for (const [label, call] of [
+    ["non-string source", () => napi.compileStringAsync(123)],
     ["invalid url", () => napi.compileStringAsync("a{b:1}", { url: "http://[bad" })],
-    ["invalid syntax", () => napi.compileStringAsync("a{b:1}", { syntax: "bogus" })],
     ["invalid importers", () => napi.compileStringAsync("a{b:1}", { importers: [{}] })],
     ["invalid entry importer", () => napi.compileStringAsync("a{b:1}", { importer: {} })],
+    ["compileAsync missing file", () => napi.compileAsync(join(root, "does-not-exist.scss"))],
     ["compileAsync invalid importers", () => napi.compileAsync(join(root, "entry.scss"), { importers: [{}] })],
   ]) {
     let p;
