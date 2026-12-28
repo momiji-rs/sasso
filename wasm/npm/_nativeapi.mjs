@@ -148,21 +148,41 @@ function makeBridge(options, asyncMode, stringCompile = null) {
     }
   };
   return (id, kind, a, b, c, buf) => {
+    const token = { active: true, borrowed: 0, waiters: [] };
+    const endToken = () => {
+      if (!token.active) return;
+      token.active = false;
+      if (token.borrowed === 0 && token.waiters.length > 0) {
+        for (const w of token.waiters.splice(0)) compileWaiters.push(() => w("top"));
+        drainWaiters();
+      }
+    };
     let out;
     try {
-      out = compileScope.run(true, () => handlers[kind](a, b, c, buf));
+      out = compileScope.run(token, () => handlers[kind](a, b, c, buf));
     } catch (e) {
+      endToken();
       reply(id, errReply(e));
       return;
     }
-    if (out === null) return; // warn
+    if (out === null) {
+      endToken();
+      return; // warn
+    }
     if (isThenable(out)) {
       out.then(
-        (r) => reply(id, r),
-        (e) => reply(id, errReply(e)),
+        (r) => {
+          endToken();
+          reply(id, r);
+        },
+        (e) => {
+          endToken();
+          reply(id, errReply(e));
+        },
       );
       return;
     }
+    endToken();
     reply(id, out);
   };
 }
@@ -226,10 +246,10 @@ function compile(path, options = {}) {
 }
 
 async function compileAsync(path, options = {}) {
-  const { source, entryHref, syntax } = entryFor(path, options);
-  const cfg = buildCfg(options, syntax, entryHref);
-  const bridge = makeBridge(options, true);
   return runQueued(async () => {
+    const { source, entryHref, syntax } = entryFor(path, options);
+    const cfg = buildCfg(options, syntax, entryHref);
+    const bridge = makeBridge(options, true);
     let nat;
     try {
       nat = await native.compileStringAsync(source, cfg, bridge);
@@ -249,8 +269,9 @@ const defaultCores =
 let maxConcurrent = Math.max(8, Math.min(64, defaultCores * 2));
 let activeCompiles = 0;
 const compileWaiters = [];
-// Marks async-compile callbacks so re-entrant compile*Async calls inside an
-// importer or custom function bypass the queue instead of deadlocking at cap.
+// Marks active async-compile bridge callbacks with a lifetime token so awaited
+// nested compiles can borrow one slot without deadlocking while detached timers
+// or sibling fan-outs stay bounded.
 const compileScope = new AsyncLocalStorage();
 
 function drainWaiters() {
@@ -261,17 +282,39 @@ function drainWaiters() {
 }
 
 async function runQueued(fn) {
-  if (compileScope.getStore()) return fn();
+  const parent = compileScope.getStore();
+  let mode;
   if (activeCompiles < maxConcurrent) {
     activeCompiles++;
+    mode = "top";
+  } else if (parent && parent.active) {
+    if (parent.borrowed === 0) {
+      parent.borrowed = 1;
+      mode = "borrowed";
+    } else {
+      mode = await new Promise((resolve) => parent.waiters.push(resolve));
+    }
   } else {
     await new Promise((resolve) => compileWaiters.push(resolve));
+    mode = "top";
   }
   try {
     return await fn();
   } finally {
-    activeCompiles--;
-    drainWaiters();
+    if (mode === "borrowed") {
+      if (parent.active && parent.waiters.length > 0) {
+        parent.waiters.shift()("borrowed");
+      } else {
+        parent.borrowed = 0;
+        if (parent.waiters.length > 0) {
+          for (const w of parent.waiters.splice(0)) compileWaiters.push(() => w("top"));
+          drainWaiters();
+        }
+      }
+    } else {
+      activeCompiles--;
+      drainWaiters();
+    }
   }
 }
 

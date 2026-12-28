@@ -871,6 +871,96 @@ console.log("ok: unicode — native and wasm render the same ASCII/Unicode gutte
       },
     });
     assert.ok(reentrantFn.css.includes("v: 42"), "re-entrant async compile inside async custom function settles at cap=1");
+
+    // (p6) Sibling compiles spawned inside one callback stay bounded (1 borrowed
+    // slot at a time when cap=1), and a detached timer outliving the callback
+    // queues behind active compiles instead of bypassing the cap.
+    let timerCompileDone = false;
+    let timerPromise;
+    const boundedReentry = await napi.compileStringAsync('@use "fan";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:fan"),
+          load: async () => {
+            let nestedInFlight = 0;
+            let maxNestedInFlight = 0;
+            await Promise.all(
+              Array.from({ length: 6 }, (_, i) =>
+                napi.compileStringAsync(`@use "s${i}";`, {
+                  importers: [
+                    {
+                      canonicalize: (u) => new URL(`virt:${u}`),
+                      load: async () => {
+                        nestedInFlight++;
+                        maxNestedInFlight = Math.max(maxNestedInFlight, nestedInFlight);
+                        await delay(5);
+                        nestedInFlight--;
+                        return { contents: `.s${i} { v: ${i}; }`, syntax: "scss" };
+                      },
+                    },
+                  ],
+                }),
+              ),
+            );
+            assert.equal(maxNestedInFlight, 1, "sibling re-entrant compiles serialize to 1 borrowed slot at cap=1");
+            timerPromise = new Promise((resolve) => {
+              setTimeout(() => {
+                resolve(
+                  napi.compileStringAsync(".detached { d: 1; }").then((res) => {
+                    timerCompileDone = true;
+                    return res;
+                  }),
+                );
+              }, 15);
+            });
+            return { contents: ".fan { ok: 1; }", syntax: "scss" };
+          },
+        },
+      ],
+    });
+    assert.ok(boundedReentry.css.includes("ok: 1"), "parent compile finishes");
+
+    // Hold the single slot across the timer firing so we prove the detached timer
+    // respects the queue instead of bypassing it via inherited AsyncLocalStorage.
+    let releaseBlocker;
+    const blocker = napi.compileStringAsync('@use "block";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:block"),
+          load: () => new Promise((r) => {
+            releaseBlocker = () => r({ contents: ".blk { b: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    await delay(30);
+    assert.equal(timerCompileDone, false, "detached timer from finished callback queues behind active compile");
+    releaseBlocker();
+    await blocker;
+    const timerRes = await timerPromise;
+    assert.ok(timerRes.css.includes("d: 1"), "detached timer compile completes once slot frees");
+
+    // (p7) Queued compileAsync defers reading the entry file until a slot opens.
+    let releaseHolder;
+    const deferredPath = join(root, "deferred-read.scss");
+    rmSync(deferredPath, { force: true });
+    const holder = napi.compileStringAsync('@use "hold";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:hold"),
+          load: () => new Promise((r) => {
+            releaseHolder = () => r({ contents: ".h { a: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    const queuedFile = napi.compileAsync(deferredPath);
+    await delay(15);
+    writeFileSync(deferredPath, ".deferred { ok: 1; }\n");
+    releaseHolder();
+    await holder;
+    const queuedRes = await queuedFile;
+    assert.ok(queuedRes.css.includes("ok: 1"), "compileAsync reads entry file only after acquiring its slot");
   } finally {
     napi.configure({ asyncInstances: 16 });
   }
