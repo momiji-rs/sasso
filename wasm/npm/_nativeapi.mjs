@@ -4,6 +4,7 @@
 // wasm). Importing this file selects nothing: only `createNativeApi` installs
 // the addon as the Value engine, so an entry that ends up on wasm keeps wasm's.
 
+import os from "node:os";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isThenable, makeWalk, normalizeImporter } from "./_importer.mjs";
@@ -192,19 +193,22 @@ function compileString(source, options = {}) {
   return makeResult(nat, origHref);
 }
 
-function compileStringAsync(source, options = {}) {
+async function compileStringAsync(source, options = {}) {
   if (typeof source !== "string") {
-    return Promise.reject(new TypeError("compileStringAsync(source): source must be a string"));
+    throw new TypeError("compileStringAsync(source): source must be a string");
   }
   const { origHref, urlForCore } = entryUrls(options.url);
   const cfg = stringCfg(options, urlForCore);
   const bridge = makeBridge(options, true, { url: urlForCore });
-  return native.compileStringAsync(source, cfg, bridge).then(
-    (nat) => makeResult(nat, origHref),
-    (e) => {
+  return runQueued(async () => {
+    let nat;
+    try {
+      nat = await native.compileStringAsync(source, cfg, bridge);
+    } catch (e) {
       throw toException(e, origHref, urlForCore);
-    },
-  );
+    }
+    return makeResult(nat, origHref);
+  });
 }
 
 function compile(path, options = {}) {
@@ -220,27 +224,63 @@ function compile(path, options = {}) {
   return makeResult(nat, entryHref);
 }
 
-function compileAsync(path, options = {}) {
-  let entry;
-  try {
-    entry = entryFor(path, options);
-  } catch (e) {
-    return Promise.reject(e);
-  }
-  const { source, entryHref, syntax } = entry;
+async function compileAsync(path, options = {}) {
+  const { source, entryHref, syntax } = entryFor(path, options);
   const cfg = buildCfg(options, syntax, entryHref);
   const bridge = makeBridge(options, true);
-  return native.compileStringAsync(source, cfg, bridge).then(
-    (nat) => makeResult(nat, entryHref),
-    (e) => {
+  return runQueued(async () => {
+    let nat;
+    try {
+      nat = await native.compileStringAsync(source, cfg, bridge);
+    } catch (e) {
       throw toException(e, entryHref, entryHref);
-    },
-  );
+    }
+    return makeResult(nat, entryHref);
+  });
 }
 
-/** Accepted for API parity; the native engine has no arena/pool knobs (each
- * async compile is its own OS thread; memory is the process allocator). */
-function configure() {}
+const defaultCores =
+  typeof os.availableParallelism === "function" ? os.availableParallelism() : Math.max(1, os.cpus().length);
+// Each concurrent native compile spawns an 8 MiB stack OS thread and leases
+// one of core/src/arena.rs's MAX_ARENAS=128 slots (2 GiB virtual each).
+// 2x cores (clamped to [8, 64]) keeps cores busy across async-importer waits
+// without unbounded thread/address-space growth under bundler fan-outs.
+let maxConcurrent = Math.max(8, Math.min(64, defaultCores * 2));
+let activeCompiles = 0;
+const compileWaiters = [];
+
+function drainWaiters() {
+  while (compileWaiters.length > 0 && activeCompiles < maxConcurrent) {
+    activeCompiles++;
+    compileWaiters.shift()();
+  }
+}
+
+async function runQueued(fn) {
+  if (activeCompiles < maxConcurrent) {
+    activeCompiles++;
+  } else {
+    await new Promise((resolve) => compileWaiters.push(resolve));
+  }
+  try {
+    return await fn();
+  } finally {
+    activeCompiles--;
+    drainWaiters();
+  }
+}
+
+/**
+ * Tune runtime behavior: `asyncInstances` caps concurrent async compiles on
+ * native as well (default `2 * cores`, clamped to 8..64); `arenaMiB` is a
+ * wasm-only knob and ignored here.
+ */
+function configure(options = {}) {
+  if (Number.isFinite(options.asyncInstances)) {
+    maxConcurrent = Math.max(1, Math.floor(options.asyncInstances));
+    drainWaiters();
+  }
+}
 
 function initCompiler() {
   return { compile, compileString, dispose() {} };

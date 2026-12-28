@@ -116,16 +116,17 @@ compileString(`@use "virtual:colors" as c; .a { color: c.$brand; }`, {
 
 ## Concurrent compiles (async APIs)
 
-This section is about the wasm engine. On the native addon each async compile
-runs on its own OS thread and the pool settings below do nothing.
-
 Since 0.8.0, concurrent `compileStringAsync` / `compileAsync` calls no longer
 queue behind one another: while one compile awaits an asynchronous importer,
-others run on their own engine instances. A pool of asyncify instances grows
+others run concurrently.
+
+On the **native addon**, each async compile runs on its own OS thread, capped
+at `2 × cpu cores` (clamped to `8..64`) so large bundler fan-outs do not spawn
+unbounded threads. On the **wasm engine**, a pool of asyncify instances grows
 lazily up to `min(4, cpu cores)` — a process that never overlaps async compiles
-only ever pays for one instance. Each extra instance reserves its own wasm
-memory (including the arena) plus a 1 MiB asyncify stack; tune or pin the cap
-with `configure()`:
+only ever pays for one instance, and each extra instance reserves its own wasm
+memory (including the arena) plus a 1 MiB asyncify stack. Tune or pin the
+concurrency cap on either engine with `configure()`:
 
 ```js
 import { configure } from "sasso";
@@ -304,9 +305,10 @@ import { compileString, compileStringAsync } from "sasso/native";
   error; the default `sasso` entry in Node probes for the addon and falls back
   to the wasm build when it is absent, and `sasso/speed` (plus browser bundles)
   remains wasm.
-- `configure()` is accepted but a no-op here (`asyncInstances`/`arenaMiB` are
-  wasm-engine knobs); a repo checkout can also point `SASSO_NATIVE_BINARY` at a
-  locally built binary.
+- `configure({ asyncInstances })` caps concurrent native async compiles (default
+  `2 × cpu cores`, clamped to `8..64`), matching the wasm engine knob; `arenaMiB`
+  is wasm-only and ignored here. A repo checkout can also point
+  `SASSO_NATIVE_BINARY` at a locally built binary.
 
 ```js
 // webpack / sass-loader

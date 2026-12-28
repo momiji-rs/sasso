@@ -163,12 +163,11 @@ export interface ConfigureOptions {
    */
   arenaMiB?: number;
   /**
-   * Maximum number of asyncify engine instances the async APIs
-   * (`compileStringAsync`, `compileAsync`) may run concurrently (default:
-   * `min(4, cpu cores)`). The pool grows lazily — a process that never
-   * overlaps async compiles only ever pays for one instance. Each instance
-   * reserves its own wasm memory (incl. the arena) plus a 1 MiB asyncify
-   * stack. Lowering the cap drops surplus instances as they become idle.
+   * Maximum number of concurrent async compiles (`compileStringAsync`,
+   * `compileAsync`). Defaults to `min(4, cpu cores)` on wasm (each instance
+   * reserves its own wasm memory plus a 1 MiB asyncify stack) and `clamp(2 *
+   * cpu cores, 8, 64)` on the native addon. Raising or lowering the cap wakes
+   * queued waiters or lets active compiles drain naturally.
    */
   asyncInstances?: number;
 }

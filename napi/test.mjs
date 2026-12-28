@@ -756,6 +756,99 @@ console.log("ok: addon pairing — a skewed addon is refused where an addon exis
 
 console.log("ok: unicode — native and wasm render the same ASCII/Unicode gutters");
 
+// (p) Native async concurrency cap (`configure({ asyncInstances })`) and
+// Promise-based rejection for setup errors.
+{
+  // (p1) Setup errors reject the returned Promise rather than throwing synchronously.
+  for (const [label, call] of [
+    ["invalid url", () => napi.compileStringAsync("a{b:1}", { url: "http://[bad" })],
+    ["invalid syntax", () => napi.compileStringAsync("a{b:1}", { syntax: "bogus" })],
+    ["invalid importers", () => napi.compileStringAsync("a{b:1}", { importers: [{}] })],
+    ["invalid entry importer", () => napi.compileStringAsync("a{b:1}", { importer: {} })],
+    ["compileAsync invalid importers", () => napi.compileAsync(join(root, "entry.scss"), { importers: [{}] })],
+  ]) {
+    let p;
+    assert.doesNotThrow(() => {
+      p = call();
+    }, `async setup (${label}) returns a Promise without throwing synchronously`);
+    assert.ok(p && typeof p.then === "function", `async setup (${label}) returns a thenable`);
+    await assert.rejects(p, `async setup (${label}) rejects the returned Promise`);
+  }
+
+  // (p2) `configure({ asyncInstances: 1 })` serializes overlapping async compiles,
+  // and raising the cap wakes queued waiters.
+  try {
+    napi.configure({ asyncInstances: 1 });
+    let releaseFirst;
+    let secondStarted = false;
+    const first = napi.compileStringAsync('@use "wait";', {
+      importers: [
+        {
+          canonicalize: () => new URL("virt:wait"),
+          load: () => new Promise((r) => {
+            releaseFirst = () => r({ contents: ".w { a: 1; }", syntax: "scss" });
+          }),
+        },
+      ],
+    });
+    const second = napi.compileStringAsync('@use "fast";', {
+      importers: [
+        {
+          canonicalize: () => {
+            secondStarted = true;
+            return new URL("virt:fast");
+          },
+          load: () => ({ contents: ".f { a: 2; }", syntax: "scss" }),
+        },
+      ],
+    });
+    await delay(20);
+    assert.equal(secondStarted, false, "asyncInstances=1 queues a second compile while the first is active");
+    napi.configure({ asyncInstances: 2 });
+    const r2 = await second;
+    assert.equal(secondStarted, true, "raising asyncInstances wakes the queued waiter");
+    assert.ok(r2.css.includes(".f"), "second compile succeeds once woken");
+    releaseFirst();
+    const r1 = await first;
+    assert.ok(r1.css.includes(".w"), "first compile completes");
+
+    // (p3) Fan-out concurrency cap is respected across 24 overlapping compiles.
+    napi.configure({ asyncInstances: 4 });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fanOut = await Promise.all(
+      Array.from({ length: 24 }, (_, idx) =>
+        napi.compileStringAsync(`@use "m${idx}";`, {
+          importers: [
+            {
+              canonicalize: (u) => new URL(`virt:${u}`),
+              load: async () => {
+                inFlight++;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await delay(10);
+                inFlight--;
+                return { contents: `.m${idx} { v: ${idx}; }`, syntax: "scss" };
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    assert.ok(maxInFlight <= 4, `fan-out maxInFlight=${maxInFlight} stayed within asyncInstances=4`);
+    assert.ok(maxInFlight >= 2, `fan-out actually ran concurrently (maxInFlight=${maxInFlight})`);
+    assert.equal(fanOut.length, 24, "all 24 fan-out compiles succeeded");
+
+    // (p4) Non-finite asyncInstances does not freeze the queue.
+    napi.configure({ asyncInstances: NaN });
+    const afterNan = await napi.compileStringAsync(".ok { a: 1; }");
+    assert.ok(afterNan.css.includes("a: 1"), "non-finite asyncInstances leaves queue healthy");
+  } finally {
+    napi.configure({ asyncInstances: 16 });
+  }
+}
+
+console.log("ok: native async concurrency — queue cap, waiter wakeup, fan-out, and Promise rejections");
+
 console.log("ok: behavior guards — importers, errors, logger, functions, isolation, overlap, re-entrancy, valueOp");
 
 // The npm CLI's batch (`_cliBatch`): jobs are claimed in order, and an entry

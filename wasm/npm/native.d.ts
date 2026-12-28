@@ -4,9 +4,9 @@
 // re-exported to keep a single source of truth.
 //
 // Behavioral notes vs the wasm entries:
-//   • concurrent async compiles run on OS threads (true multi-core) — there
-//     is no engine pool to tune, so `configure()` accepts and ignores
-//     `asyncInstances`/`arenaMiB` (wasm-only knobs);
+//   • concurrent async compiles run on OS threads (true multi-core), capped by
+//     `configure({ asyncInstances })` (default `clamp(2 * cpu cores, 8, 64)`);
+//     `arenaMiB` is a wasm-only knob and is ignored here;
 //   • output is byte-identical to the wasm engines (CI-verified).
 export * from "./sasso.js";
 export { default } from "./sasso.js";
