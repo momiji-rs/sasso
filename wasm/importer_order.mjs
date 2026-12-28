@@ -20,6 +20,8 @@ const FILES = {
   "_sib.scss": ".sib{a:fs}",
   "_relsib.scss": '@use "sib";',
   "_relsib_imp.scss": '@import "sib";',
+  "_replay_a.scss": ".disk-a{x:1}",
+  "_sib2.scss": ".sib2{from:disk}",
   "entry.scss": '@use "sib";',
   "_amb.scss": ".amb{a:partial}",
   "amb.scss": ".amb{a:plain}",
@@ -131,6 +133,9 @@ const makeCases = ({ mk, ff }, B, ent, FS, LP) => ({
   opaqueQueryFrag:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "b?q=x/../y#frag/z" as q;'],'virt:x/b?q=x/../y#frag/z':['virt:x/b','.b{c:d}']},l)]}],
   opaqueDotSlash:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "sub/." as q; @use "sub/.." as r;'],'virt:x/sub/':['virt:x/sub/','.s{a:1}'],'virt:x/':['virt:x/','.p{a:2}']},l)]}],
   opaqueNonAscii:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "café b" as q;'],'virt:x/caf%C3%A9%20b':['virt:x/cafe','.c{a:1}']},l)]}],
+  importReplayOwner:l=>['$pass: 1; @import "~a"; @import "replay_a"; $pass: 2; @import "~a";',{url:new URL(ent),importers:[mk('A',{'~a':[B+'_replay_a.scss','@use "sass:meta"; @if $pass == 2 { @include meta.load-css("sib2"); } .va{p:$pass}'],[B+'sib2']:['virt:s2','.sib2{from:virt}']},l)]}],
+  opaqueDotDotMulti:l=>['@use "virt:x/a" as z;',{importers:[mk('A',{'virt:x/a':['virt:x/a','@use "../b/c" as q;'],'virt:/b/c':['virt:/b/c','.bc{x:1}']},l)]}],
+  entryImpNonCanon:l=>{const e=mk('E',{'pkg:a/b':['canon:b','.b{x:1}']},l);e.nonCanonicalScheme='pkg';return['@use "b" as z;',{url:new URL('pkg:a/index'),importer:e}];},
 });
 
 /** Run every case through `api`, sync and async. */

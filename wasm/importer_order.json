@@ -402,5 +402,25 @@
     "A!virt:x/a",
     "A?virt:x/caf%C3%A9%20b =>virt:x/cafe",
     "A!virt:x/cafe"
+  ],
+  "importReplayOwner": [
+    ".va{p:1;}.va{p:1;}.sib2{from:virt;}.va{p:2;} L:FS/entry.scss,FS/_replay_a.scss,virt:s2",
+    "A?~a imp in FS/entry.scss =>FS/_replay_a.scss",
+    "A!FS/_replay_a.scss",
+    "A?~a imp in FS/entry.scss =>FS/_replay_a.scss",
+    "A?FS/sib2 =>virt:s2",
+    "A!virt:s2"
+  ],
+  "opaqueDotDotMulti": [
+    ".bc{x:1;} L:virt:x/a,virt:/b/c",
+    "A?virt:x/a =>virt:x/a",
+    "A!virt:x/a",
+    "A?virt:/b/c =>virt:/b/c",
+    "A!virt:/b/c"
+  ],
+  "entryImpNonCanon": [
+    ".b{x:1;} L:pkg:a/index,canon:b",
+    "E?pkg:a/b in pkg:a/index =>canon:b",
+    "E!canon:b"
   ]
 }
